@@ -11,9 +11,11 @@ Decisions (docs/LOGO_UPDATE_FLOW.md):
   overwrite  new picture under the SAME file name (old one backed up); the file's pick becomes
              logos_sync5; a local style is re-rendered from the new picture with its parameters,
              an AI style is dropped (re-drawing costs money: only by hand in 🖌)
-  add_new    new file; the station's rows (ECC+PI, both DBs) are re-pointed to it; the old file
-             and its style stay; a local style is inherited, an AI style is not
-A file other stations use too is never overwritten (it would change their logo): ``add_new``.
+  add_new    new file; the candidate's DB rows (ECC + PI + frequency) are re-pointed to it; the old
+             file and its style stay; a local style is inherited, an AI style is not
+A file other rows use too is never overwritten (it would change their logo): ``add_new``.
+A station is a DB row's ECC + PI + frequency, never the PI alone: Polish PI codes repeat in other
+regions (one PI, two stations, two logos).
 
 Records of what was checked live in ``paths.logo_sources`` (JSON):
   {"ECC/NAME|URL": {"url", "md5" (pixels of the source picture), "state", "time"}}
@@ -88,7 +90,10 @@ class Pending:
         self.index_path = os.path.join(root, "index.json")
 
     def load(self):
-        return _load_json(self.index_path, {})
+        items = _load_json(self.index_path, {})
+        # candidates saved before the exact DB rows were recorded (v0.10.0 grouped by PI, which
+        # mixes stations that share a PI): dropped, the next update finds them again
+        return {k: v for k, v in items.items() if v.get("rows")}
 
     def save(self, items):
         _save_json(self.index_path, items)
@@ -151,19 +156,33 @@ def _base_hashes(ecc, fname, logo_dir, img_index, reader):
     return out
 
 
+TABLES = (("FM", "db_fm", "fm_station_logo"), ("DAB", "db_dab", "dab_station_logo"))
+
+
 def _db_refs(cfg):
-    """{(ECC, NAME): {PI, ...}} over both DBs (NAME = LOGO_FILENAME upper)."""
+    """{(ECC, NAME): {(kind, PI, FREQUENCY), ...}} = the DB rows showing each file (NAME upper)."""
     p = cfg["paths"]
     refs = {}
-    for db_f, table in ((p["db_fm"], "fm_station_logo"), (p["db_dab"], "dab_station_logo")):
-        if not os.path.exists(db_f):
+    for kind, key, table in TABLES:
+        if not os.path.exists(p[key]):
             continue
-        conn = sqlite3.connect(db_f)
-        for ecc, sid, logo in conn.execute(f"SELECT ECC, STATION_ID, LOGO_FILENAME FROM {table}"):
+        conn = sqlite3.connect(p[key])
+        for ecc, sid, freq, logo in conn.execute(f"SELECT ECC, STATION_ID, FREQUENCY, LOGO_FILENAME FROM {table}"):
             if logo:
-                refs.setdefault(((ecc or "").upper(), logo.upper()), set()).add((sid or "").upper())
+                refs.setdefault(((ecc or "").upper(), logo.upper()), set()).add(
+                    (kind, (sid or "").upper(), str(freq or "")))
         conn.close()
     return refs
+
+
+def _row_label(row):
+    kind, pi, freq = row
+    if kind == "DAB" or not freq.strip("0"):
+        return f"{pi} DAB" if kind == "DAB" else pi
+    try:
+        return f"{pi} {int(freq) / 1000:.1f}"
+    except ValueError:
+        return f"{pi} {freq}"
 
 
 def _style_kind(meta_files, key, choices):
@@ -188,8 +207,10 @@ def recheck_days(cfg):
 def detect(cfg, existing, fetch_png, mode, cancelled=lambda: False, progress=None, names=None, phase=None):
     """Download and compare the source logos of stations that already have a logo.
 
-    existing: {(ECC, PI, NAME): url} - one entry per station and file it shows. Stations that
-    show the same file and get the same URL form one candidate (one decision, same picture).
+    existing: {(ECC, "FM"|"DAB", PI, FREQUENCY, NAME): url} - one entry per DB row that shows a
+    file. Rows that show the same file and get the same URL form one candidate (one decision,
+    same picture); the candidate keeps exactly those rows.
+    names: {(ECC, URL): station name}.
     fetch_png(url) -> 160x120 PNG bytes or None. Returns the number of NEW pending candidates.
     """
     import usb_package
@@ -210,22 +231,22 @@ def detect(cfg, existing, fetch_png, mode, cancelled=lambda: False, progress=Non
         meta_files = logo_style.Store(p["styled_dir"]).load()["files"]
 
     groups = {}
-    for (ecc, pi, name), url in existing.items():
-        groups.setdefault((ecc, name, url), set()).add(pi)
+    for (ecc, kind, pi, freq, name), url in existing.items():
+        groups.setdefault((ecc, name, url), set()).add((kind, pi, freq))
     todo = []
-    for (ecc, name, url), pis in sorted(groups.items()):
+    for (ecc, name, url), rows in sorted(groups.items()):
         rid, iid = f"{ecc}/{name}|{url}", item_id(ecc, name, url)
         r = recs.get(rid) or {}
         if iid in items:
             continue                                         # already waiting for a decision
         if r.get("state") in ("same", "keep", "applied") and now - r.get("time", 0) < max_age:
             continue                                         # checked recently
-        todo.append((ecc, name, url, sorted(pis), rid, iid, r))
+        todo.append((ecc, name, url, sorted(rows), rid, iid, r))
 
     got, new = {}, 0
     if phase:
         phase("logo_check", len(todo))
-    for i, (ecc, name, url, pis, rid, iid, r) in enumerate(todo):
+    for i, (ecc, name, url, rows, rid, iid, r) in enumerate(todo):
         if cancelled():
             break
         if progress:
@@ -246,7 +267,8 @@ def detect(cfg, existing, fetch_png, mode, cancelled=lambda: False, progress=Non
             recs[rid] = dict(r, time=now)                    # the user kept the old one for this picture
             continue
         key = f"{ecc}/{name}.PNG"
-        others = sorted(refs.get((ecc, name), set()) - set(pis))
+        others = sorted(refs.get((ecc, name), set()) - set(rows))
+        pis = sorted({pi for _, pi, _ in rows})
         style = _style_kind(meta_files, key, choices)
         manual_image = choices.get(key) == "image"
         default = mode
@@ -254,10 +276,10 @@ def detect(cfg, existing, fetch_png, mode, cancelled=lambda: False, progress=Non
             default = "add_new"
         elif default == "overwrite" and manual_image:
             default = "keep"
-        item = {"id": iid, "ecc": ecc, "pis": pis, "file": name, "url": url, "md5": h,
-                "others": others[:20], "shared": bool(others), "style": style,
+        item = {"id": iid, "ecc": ecc, "pis": pis, "rows": [list(x) for x in rows], "file": name, "url": url,
+                "md5": h, "others": [_row_label(x) for x in others[:20]], "shared": bool(others), "style": style,
                 "manual_image": manual_image, "default": default,
-                "names": [n for n in ((names or {}).get((ecc, x), "") for x in pis) if n], "time": now}
+                "names": [n for n in [(names or {}).get((ecc, url), "")] if n], "time": now}
         store.put(items, item, png)
         recs[rid] = {"url": url, "md5": h, "state": "pending", "time": now}
         new += 1
@@ -350,9 +372,9 @@ def apply(cfg, decisions):
         if not it or dec not in MODES:
             rep["skipped"].append(iid)
             continue
-        ecc, pis, name, url, h = it["ecc"], set(it["pis"]), it["file"], it["url"], it["md5"]
+        ecc, rows, name, url, h = it["ecc"], {tuple(x) for x in it["rows"]}, it["file"], it["url"], it["md5"]
         rid, key = f"{ecc}/{name}|{url}", f"{ecc}/{name}.PNG"
-        if dec == "overwrite" and (refs.get((ecc, name), set()) - pis):
+        if dec == "overwrite" and (refs.get((ecc, name), set()) - rows):
             dec = "add_new"                                  # never change other stations' logo
         png = pending_png(cfg, iid)
         if dec != "keep" and not png:
@@ -403,23 +425,25 @@ def apply(cfg, decisions):
                 restyle(dst, new_key, old_style)
                 ch_changes[new_key] = "styled"
                 rep["restyled"] += 1
-            repoint += [(new, ecc, pi, name) for pi in sorted(pis)]
+            repoint += [(new, ecc, row, name) for row in sorted(rows)]
             recs[f"{ecc}/{new.upper()}|{url}"] = {"url": url, "md5": h, "state": "same", "time": now}
             recs[rid] = {"url": url, "md5": h, "state": "applied", "time": now}
         rep[dec] += 1
         pend.drop(items, iid)
 
     if repoint:
-        for db_f, table in ((p["db_fm"], "fm_station_logo"), (p["db_dab"], "dab_station_logo")):
-            if not os.path.exists(db_f):
+        for kind, key, table in TABLES:
+            db_f = p[key]
+            todo = [(new, ecc, row, old) for new, ecc, row, old in repoint if row[0] == kind]
+            if not todo or not os.path.exists(db_f):
                 continue
             conn = sqlite3.connect(db_f)
             bak = sqlite3.connect(f"{db_f}.bak-{stamp}")
             conn.backup(bak)
             bak.close()
-            for new, ecc, pi, old in repoint:
-                cur = conn.execute(f"UPDATE {table} SET LOGO_FILENAME=? WHERE upper(ECC)=? "
-                                   f"AND upper(STATION_ID)=? AND upper(LOGO_FILENAME)=?", (new, ecc, pi, old))
+            for new, ecc, (_, pi, freq), old in todo:
+                cur = conn.execute(f"UPDATE {table} SET LOGO_FILENAME=? WHERE upper(ECC)=? AND upper(STATION_ID)=? "
+                                   f"AND FREQUENCY=? AND upper(LOGO_FILENAME)=?", (new, ecc, pi, freq, old))
                 rep["rows"] += cur.rowcount
             conn.commit()
             conn.close()

@@ -146,7 +146,7 @@ class LogoChanges(unittest.TestCase):
         self.update('overwrite')
         it = self.one(self.f2, '3D02')
         self.assertTrue(it['shared'])
-        self.assertEqual(it['others'], ['3DA1'])
+        self.assertEqual(it['others'], ['3DA1 DAB'])
         self.assertEqual(it['default'], 'add_new')
         rep = logo_updates.apply(self.cfg, {it['id']: 'overwrite'})       # asked anyway
         self.assertEqual((rep['overwrite'], rep['add_new']), (0, 1))
@@ -156,6 +156,41 @@ class LogoChanges(unittest.TestCase):
         self.assertEqual(len(new), 1)
         self.assertNotIn(self.f2, new)
         self.assertEqual(pix(f'logos/E2/{new.pop()}.PNG'), pix(tp.LOGOS['2']))
+
+    def _ford_station_on_same_pi(self):
+        """A Ford row of ANOTHER station with Beta's PI (Polish PIs repeat by region: PI 3002 is
+        PR Katowice on 89.3 and Bon Ton Radio on 104.9) showing its own logo from the image."""
+        os.makedirs('logos/E2', exist_ok=True)
+        Image.new('RGBA', (160, 120), (0, 0, 255, 255)).save('logos/E2/KATO.PNG')
+        c = sqlite3.connect('fm.db')
+        c.execute("INSERT INTO fm_station_logo VALUES ('E2','3D02','F','089300','KATO')")
+        c.commit(); c.close()
+
+    def test_same_pi_other_station_is_not_touched(self):
+        self._ford_station_on_same_pi()
+        self.change('2', NEW)
+        self.update('add_new')
+        it = self.one(self.f2)
+        self.assertEqual(sorted(it['rows']), [['FM', '3D02', '088700'], ['FM', '3D02', '101300']])
+        self.assertFalse(it['shared'])
+        logo_updates.apply(self.cfg, {it['id']: 'add_new'})
+        c = sqlite3.connect('fm.db')
+        got = dict(c.execute("SELECT FREQUENCY, LOGO_FILENAME FROM fm_station_logo WHERE STATION_ID='3D02'"))
+        c.close()
+        self.assertEqual(got['089300'], 'KATO', 'the other station on the same PI keeps its logo')
+        self.assertNotIn(self.f2, (got['088700'], got['101300']))
+
+    def test_row_without_logo_reuses_only_the_same_source_station(self):
+        self._ford_station_on_same_pi()
+        c = sqlite3.connect('fm.db')
+        c.execute("UPDATE fm_station_logo SET LOGO_FILENAME='' WHERE STATION_ID='3D02' AND FREQUENCY!='089300'")
+        c.commit(); c.close()
+        self.update('keep')
+        self.assertEqual(sorted(set(self.rows('3D02'))), sorted({'KATO', self.f2}))
+        c = sqlite3.connect('fm.db')
+        self.assertEqual(c.execute("SELECT LOGO_FILENAME FROM fm_station_logo WHERE FREQUENCY='088700'").fetchone()[0],
+                         self.f2, "Beta gets Beta's file, not KATO of the other station on its PI")
+        c.close()
 
     def test_overwrite_rerenders_local_style(self):
         key = f'E2/{self.f2}.PNG'

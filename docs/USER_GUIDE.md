@@ -274,6 +274,13 @@ After loading you see the stations of one country in a table.
   probably failed (for example only a white blob is left); they are skipped by default. **Remove
   style** takes the style off again. Originals are kept.
 
+  **Remembered country style.** With the *Country* scope, **💾 Remember as this country's style**
+  (on by default) saves the style, its settings and the files you skipped with a click. When new
+  logos of that country turn up later (a source update, a new set from the car), **🖌 Saved style →
+  new logos (N)** gives them the same style and re-renders styles whose picture has changed. Logos
+  that would come out as a blob (⚠) stay unstyled for you to review. The
+  [automatic update](#automatic-update-without-the-browser) does the same without the browser.
+
   ![The "Logo style" window: before and after for each logo](img/style-en.png)
 
   The 🤖 AI buttons are optional: they send the logos to an online AI service and need your own API
@@ -474,7 +481,11 @@ who know what they are doing:
 ![Advanced mode: Logo versions, Build .img, Package filter, black background](img/advanced-en.png)
 
 - **🎨 Logo versions** — when a logo file exists in two versions (in the loaded image and among
-  downloaded/styled logos), choose per file which one goes to the car.
+  downloaded/styled logos), choose per file which one goes to the car. A style marked
+  **⚠ outdated** was made from a picture that has changed since (you replaced the file or loaded
+  another set). **🖌 Re-render outdated** redoes those styles from the current picture with the same
+  settings. An AI style 🤖 is only flagged, because a new AI run costs money: run 🤖 again yourself
+  or pick another version.
 - **Image (advanced) → 🔨 Build .img** — build the new logo image on its own, without a package.
 - **Package: …** filter and tags under the previews (e.g. *⏳ changes on build*) — which logos will
   change when the image is built.
@@ -482,6 +493,28 @@ who know what they are doing:
   folder (for example the demo set).
 - In **④ USB package**: choose the image — build now, the last built one, or the loaded one
   unchanged. (To undo everything you do not need Advanced mode: see [How to undo](#how-to-undo).)
+
+## Automatic update (without the browser)
+
+Once a country style is remembered (see **🖌 Logo style** above), one command prepares the next
+package — no clicking:
+
+```bash
+python3 auto_update.py --load /media/me/STICK         # from source
+LogosUpdater auto --load E:\                          # ready-made file (Windows); macOS/Linux: ./LogosUpdater auto ...
+```
+
+In order: loads the car's files (`--load DIR`, `--usb` = the one detected stick; without either it works
+on what is already loaded) → updates the database and logo files from the source → decides logos
+that changed at the source with `--existing-logo` (`keep` = default, nothing checked; `overwrite`;
+`add_new`; a file other stations share is never overwritten) → applies the remembered country styles to
+new logos → builds the image → a `.zip` package in `usb_package/`
+([copy it to the stick](#copy-the-zip-to-the-stick)).
+
+At the end it prints a report: logos left unstyled (⚠) to review, outdated AI styles 🤖 (a new AI run
+is manual, it costs money). `--report file.json` saves the full report. When nothing changed no package
+is made (`--force` makes one anyway). Other options: `--no-database`, `--no-logos`, `--no-style`; the
+full list: `--help`. Do not run it while the app in the browser edits the same files.
 
 ## FAQ
 

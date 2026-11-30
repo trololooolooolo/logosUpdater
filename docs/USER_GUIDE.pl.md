@@ -276,6 +276,13 @@ Grupa **Logo**
   efekt, który pewnie się nie udał (np. została sama biała plama); takie są domyślnie pomijane.
   **Usuń styl** zdejmuje styl. Oryginały zostają.
 
+  **Zapamiętany styl kraju.** Przy zakresie *Kraj* pole **💾 Zapamiętaj jako styl kraju** (domyślnie
+  zaznaczone) zapisuje styl, jego ustawienia i pliki pominięte kliknięciem. Gdy później pojawią się
+  nowe logo tego kraju (aktualizacja ze źródła, nowy zestaw z auta), przycisk **🖌 Zapisany styl →
+  nowe logo (N)** nakłada na nie ten sam styl i przelicza style, których obrazek się zmienił. Logo,
+  z których wyszłaby plama (⚠), zostają bez stylu do przejrzenia. To samo robi bez przeglądarki
+  [automatyczna aktualizacja](#automatyczna-aktualizacja-bez-przeglądarki).
+
   ![Okno „Styl logo”: przed i po dla każdego logo](img/style-pl.png)
 
   Przyciski 🤖 AI są opcjonalne: wysyłają logo do internetowej usługi AI (Google Gemini albo kie.ai —
@@ -480,7 +487,11 @@ narzędzia dla osób, które wiedzą, co robią:
 ![Tryb zaawansowany: Wersje logo, Zbuduj obraz .img, filtr Paczka, czarne tło](img/advanced-pl.png)
 
 - **🎨 Wersje logo** — gdy plik logo istnieje w dwóch wersjach (we wczytanym obrazie i wśród
-  pobranych/stylizowanych logo), wybierasz dla każdego pliku, która trafi do auta.
+  pobranych/stylizowanych logo), wybierasz dla każdego pliku, która trafi do auta. Styl oznaczony
+  **⚠ nieaktualny** powstał z obrazka, który się od tego czasu zmienił (podmieniony plik albo inny
+  zestaw). **🖌 Przelicz nieaktualne** nakłada te style od nowa na obecny obrazek z tymi samymi
+  ustawieniami. Styl AI 🤖 jest tylko oznaczany, bo ponowne AI kosztuje: uruchom 🤖 sam albo wybierz
+  inną wersję.
 - **Obraz (zaawansowane) → 🔨 Zbuduj obraz .img** — zbudowanie samego obrazu z logo, bez paczki.
 - Filtr **Paczka: …** i etykiety pod podglądami (np. *⏳ zmieni się przy budowie*) — które logo
   zmienią się po zbudowaniu obrazu.
@@ -489,6 +500,27 @@ narzędzia dla osób, które wiedzą, co robią:
 - W **④ Paczka USB**: wybór obrazu — zbuduj teraz, ostatnio zbudowany albo wczytany bez zmian.
   (Do cofnięcia wszystkiego tryb zaawansowany nie jest potrzebny: zob.
   [Jak cofnąć zmiany](#jak-cofnąć-zmiany).)
+
+## Automatyczna aktualizacja (bez przeglądarki)
+
+Gdy styl kraju jest już zapamiętany (zob. **🖌 Styl logo** wyżej), nową wersję paczki przygotujesz
+jednym poleceniem — bez klikania:
+
+```bash
+python3 auto_update.py --load /media/ja/PENDRIVE      # ze źródeł
+LogosUpdater auto --load E:\                          # gotowy plik (Windows); macOS/Linux: ./LogosUpdater auto ...
+```
+
+Kolejno: wczytuje pliki z auta (`--load KATALOG`, `--usb` = jedyny wykryty pendrive; bez tego pracuje na
+tym, co już wczytane) → aktualizuje bazę i pliki logo ze źródła → logo zmienione w źródle rozstrzyga wg
+`--existing-logo` (`keep` = domyślnie, bez sprawdzania; `overwrite`; `add_new`; plik wspólny z innymi
+stacjami nigdy nie jest nadpisywany) → nakłada zapamiętane style krajów na nowe logo → buduje obraz →
+paczka `.zip` w `usb_package/` ([kopiowanie .zip na pendrive](#kopiowanie-zip-na-pendrive)).
+
+Na koniec wypisuje raport: logo bez stylu (⚠) do przejrzenia, nieaktualne style AI 🤖 (ponowne AI
+tylko ręcznie, bo kosztuje). `--report plik.json` zapisuje pełny raport. Gdy nic się nie zmieniło,
+paczka nie powstaje (`--force` wymusza). Inne opcje: `--no-database`, `--no-logos`, `--no-style`;
+pełna lista: `--help`. Nie uruchamiaj go, gdy aplikacja w przeglądarce edytuje te same pliki.
 
 ## Pytania i odpowiedzi
 

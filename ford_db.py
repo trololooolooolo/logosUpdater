@@ -495,7 +495,7 @@ def download_missing_logos(cfg, source, progress_every=50, phase=None, existing=
     if not os.path.exists(CSV_FILE):
         logger.info("No output.csv — skipping logo download.")
         return {"downloaded": 0, "updated": 0}
-    url_map, names = {}, {}
+    url_map, names = {}, {}       # names: (ECC, URL) -> program name (a PI alone is not a station)
     with open(CSV_FILE, "r", encoding="utf-8") as f:
         rdr = csv.reader(f)
         next(rdr, None)
@@ -506,7 +506,7 @@ def download_missing_logos(cfg, source, progress_every=50, phase=None, existing=
             is_dab, freq_db = source.classify_freq(r[2])
             url_map.setdefault((st["ecc"], r[0].strip().upper()), []).append(
                 (is_dab, freq_db, r[4].strip()))
-            names.setdefault((st["ecc"], r[0].strip().upper()), st["program"].strip())
+            names.setdefault((st["ecc"], r[4].strip()), st["program"].strip())
     if not url_map:
         logger.info("output.csv has no logo URLs — refresh data first.")
         return {"downloaded": 0, "updated": 0}
@@ -525,7 +525,10 @@ def download_missing_logos(cfg, source, progress_every=50, phase=None, existing=
     #    rows that need the same URL share ONE file (no copy per frequency).
     plan = []          # (db_f, table, rowid, old_logo, fname, dst, url)
     mode = existing if existing in logo_updates.MODES else logo_updates.mode_of(cfg)
-    have_logo = {}     # (ECC, PI, NAME) -> source URL, for stations that already show a logo
+    # (ECC, "FM"|"DAB", PI, FREQUENCY, NAME) -> source URL: DB rows that already show a logo.
+    # A station is ECC + PI + frequency: Polish PI codes repeat in other regions (PI 3002 is
+    # Polskie Radio Katowice on 89.3 and Bon Ton Radio on 104.9), so a PI alone never decides.
+    have_logo = {}
     for db_f, table, want_dab in [(p["db_fm"], "fm_station_logo", False),
                                   (p["db_dab"], "dab_station_logo", True)]:
         if not os.path.exists(db_f):
@@ -533,31 +536,33 @@ def download_missing_logos(cfg, source, progress_every=50, phase=None, existing=
         conn = sqlite3.connect(db_f)
         rows = conn.execute(f"SELECT rowid, ECC, STATION_ID, FREQUENCY, LOGO_FILENAME FROM {table}").fetchall()
         conn.close()
-        station_logo = {}      # (ECC, PI) -> a logo name of that station whose file exists
-        for _, ecc, sid, _, logo in rows:
-            ecc = (ecc or "").upper()
-            if logo and _LOGO_RE.fullmatch(logo) and have(ecc, logo):
-                station_logo.setdefault((ecc, (sid or "").upper()), logo)
-        by_url = {}            # (ECC, URL) -> file name planned in this run
-        for rowid, ecc, sid, freq, logo in rows:
-            ecc, sid_u = (ecc or "").upper(), (sid or "").upper()
-            if not ecc:
-                continue
-            url = None
+
+        def row_url(ecc, sid_u, freq):
             for is_dab, freq_db, u in url_map.get((ecc, sid_u), []):
                 if is_dab != want_dab:
                     continue
                 if want_dab or freq_db == freq or (freq_db and str(int(freq_db)) == str(freq)):
-                    url = u
-                    break
+                    return u
+            return None
+        rows = [(rowid, (ecc or "").upper(), (sid or "").upper(), freq, logo,
+                 row_url((ecc or "").upper(), (sid or "").upper(), freq)) for rowid, ecc, sid, freq, logo in rows]
+        station_logo = {}      # (ECC, PI, URL) -> a logo name that source station shows (file exists)
+        for _, ecc, sid_u, _, logo, url in rows:
+            if url and logo and _LOGO_RE.fullmatch(logo) and have(ecc, logo):
+                station_logo.setdefault((ecc, sid_u, url), logo)
+        by_url = {}            # (ECC, URL) -> file name planned in this run
+        kind = "DAB" if want_dab else "FM"
+        for rowid, ecc, sid_u, freq, logo, url in rows:
+            if not ecc:
+                continue
             if logo and have(ecc, logo):
                 if url and _LOGO_RE.fullmatch(logo):
-                    have_logo.setdefault((ecc, sid_u, logo.upper()), url)
+                    have_logo[(ecc, kind, sid_u, str(freq or ""), logo.upper())] = url
                 continue
             if not url:
                 continue
-            if not logo and (ecc, sid_u) in station_logo:
-                fname = station_logo[(ecc, sid_u)]          # existing file: no download
+            if not logo and (ecc, sid_u, url) in station_logo:
+                fname = station_logo[(ecc, sid_u, url)]     # the same source station's file: no download
             else:
                 fname = logo or by_url.get((ecc, url)) or logo_name_for_url(url)
             if not _LOGO_RE.fullmatch(fname):       # a name from a foreign DB must not become a path

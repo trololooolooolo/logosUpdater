@@ -724,9 +724,8 @@ def logo_changes():
     names = ford_db.load_names(CFG['paths']['station_names'])
     for it in logo_updates.list_pending(CFG):
         it = dict(it)
-        it['names'] = [names.get(f"{it['ecc']}/{pi}") for pi in it['pis']] if any(
-            f"{it['ecc']}/{pi}" in names for pi in it['pis']) else it.get('names') or []
-        it['names'] = [n for n in it['names'] if n]
+        # the source's name for this URL first: a PI alone may be two stations (names.json is per PI)
+        it['names'] = [n for n in (it.get('names') or [names.get(f"{it['ecc']}/{pi}") for pi in it['pis']]) if n]
         it['old_url'] = f"/logos/{it['ecc']}/{it['file']}.PNG?v={logo_ver()}"
         it['new_url'] = f"/api/logo_changes/img/{it['id']}.PNG"
         items.append(it)
@@ -770,6 +769,14 @@ def _station_names(keys):
     return {k: [n, sorted(s)] for k, (n, s) in used.items()}
 
 
+def _mtime_tag(path):
+    """'-<mtime>' for a URL token: a re-rendered style / replaced file gets a new URL (no stale browser copy)."""
+    try:
+        return f"-{os.stat(path).st_mtime_ns // 1000000:x}"
+    except OSError:
+        return ''
+
+
 def logo_versions():
     """Files with more than one version to pick from: the loaded image and logos_sync5/
     hold different versions, or a styled version exists (🖌 Logo style).
@@ -786,6 +793,7 @@ def logo_versions():
     in_sync5, in_styled, missing = set(rep['in_sync5']), set(rep['in_styled']), set(rep['missing'])
     used = _station_names(set(base) | styled)
     s_idx, ver = _index_dir(LOGO_DIR), logo_ver()
+    meta = store.load()
     items = []
     for k in sorted(set(base) | styled):
         if not used[k][0]:
@@ -798,9 +806,151 @@ def logo_versions():
                                 else None if k in missing else 'image',
                       'rows': used[k][0], 'stations': used[k][1][:6],
                       'img_url': real and f"/img_gallery/{ecc}/{real}?v={IMG_VER}",
-                      'sync5_url': s5 and f"/logos_sync5/{ecc}/{s5}?v={ver}",
-                      'styled_url': f"/logos_styled/{ecc}/{fn}?v={ver}" if k in styled else None})
+                      'sync5_url': s5 and f"/logos_sync5/{ecc}/{s5}?v={ver}{_mtime_tag(os.path.join(LOGO_DIR, ecc, s5))}",
+                      'styled_url': f"/logos_styled/{ecc}/{fn}?v={ver}{_mtime_tag(store.path(k))}"
+                                    if k in styled else None,
+                      **(style_state(k, meta, s_idx) if k in styled else {})})
     return {'status': 'ok', 'kind': kind, 'image': os.path.basename(img), 'items': items}
+
+
+def style_state(key, meta, s_idx):
+    """{'style_ai': bool, 'style_stale': bool|None} for a styled file.
+
+    Stale = the base version the style was made from now holds another picture
+    (base file replaced by hand, another set loaded) or is gone. None = unknown
+    (styled before base_md5 was recorded).
+    """
+    e = meta['files'].get(key) or {}
+    out = {'style_ai': '+ai:' in (e.get('preset') or ''), 'style_stale': None}
+    base, src = style_base(key, {key: 'styled'}, meta, s_idx)
+    if not src or base != e.get('base'):
+        out['style_stale'] = True
+    elif e.get('base_md5'):
+        out['style_stale'] = _md5_file(src) != e['base_md5']
+    return out
+
+
+def style_restyle(keys, store=None, meta=None):
+    """Re-render local styles from their current base with the same params/preset.
+
+    AI styles are not redrawn (a paid call); they are reported in `ai`. Caller holds SET_LOCK.
+    """
+    own = meta is None                   # called alone: load and save _meta.json here
+    if own:
+        store = _style_store(); meta = store.load()
+    s_idx, files = _index_dir(LOGO_DIR), _db_file_countries()
+    done, ai, failed = 0, [], []
+    for k in sorted({str(k).upper() for k in keys} & set(files)):
+        e = meta['files'].get(k)
+        if not e or not store.exists(k):
+            failed.append(k); continue
+        if '+ai:' in (e.get('preset') or ''):
+            ai.append(k); continue
+        base, src = style_base(k, {k: 'styled'}, meta, s_idx)
+        if not src:
+            failed.append(k); continue
+        try:
+            png = logo_style.render(src, e.get('params'), [])
+        except Exception as ex:
+            logger.warning(f"restyle {k}: {ex}"); failed.append(k); continue
+        store.write(k, png, meta, base, e.get('preset') or '', e.get('params'), base_md5=_md5_file(src))
+        done += 1
+    if own:
+        store.save(meta)
+    logger.info(f"Logo style re-rendered: {done}, AI left: {len(ai)}, failed: {len(failed)}")
+    return {'status': 'ok', 'restyled': done, 'ai': ai[:50], 'failed': failed[:20]}
+
+
+def _profile_work(meta, countries=None):
+    """Per saved country style: (country, profile, new keys, stale local keys, stale AI keys).
+
+    New = a DB logo file of that country that was never styled (no entry in _meta.json; a
+    style removed with "Remove style" keeps its entry = the user's decision), is not on
+    the profile's exclusion list and is not picked as the image version by hand.
+    """
+    files, choices, s_idx = _db_file_countries(), _choices(), _index_dir(LOGO_DIR)
+    out, seen = [], set()
+    for c, prof in sorted(meta.get('profiles', {}).items()):
+        if countries and c not in countries:
+            continue
+        excl, known = set(prof.get('exclude') or []), prof.get('warned') or {}
+        new, stale, stale_ai, warned = [], [], [], []
+        for k in sorted(k for k, cs in files.items() if c in cs):
+            if k in seen:
+                continue                       # a file of two countries: the first profile takes it
+            seen.add(k)
+            if k not in meta['files']:
+                if k in excl or choices.get(k) == 'image':
+                    continue
+                if k in known:              # left unstyled (⚠) before: new again only with another picture
+                    src = style_base(k, choices, meta, s_idx)[1]
+                    if src and _md5_file(src) == known[k]:
+                        warned.append(k); continue
+                new.append(k)
+            elif choices.get(k) == 'styled':
+                st = style_state(k, meta, s_idx)
+                if st['style_stale']:
+                    (stale_ai if st['style_ai'] else stale).append(k)
+        out.append((c, prof, new, stale, stale_ai, warned))
+    return out
+
+
+def style_profiles():
+    """Saved country styles with what applying them would do (no rendering)."""
+    meta = _style_store().load()
+    return {'status': 'ok', 'profiles': [
+        {'country': c, 'name': logo_style.country_name(c), 'preset': p.get('preset'), 'params': p.get('params'),
+         'time': p.get('time'), 'exclude': len(p.get('exclude') or []),
+         'new': len(n), 'stale': len(st), 'stale_ai': sa[:50], 'warned': len(w)}
+        for c, p, n, st, sa, w in _profile_work(meta)]}
+
+
+def style_profile_apply(countries=None):
+    """Apply the saved country styles to new files and re-render outdated local styles.
+
+    Files whose local result gets a warning (⚠, would be a blob) stay unstyled and are
+    listed in `warned`; AI is never called. Caller holds SET_LOCK.
+    """
+    store = _style_store(); meta = store.load(); s_idx = _index_dir(LOGO_DIR)
+    choices = _choices()
+    rep = {'status': 'ok', 'applied': 0, 'restyled': 0, 'warned': [], 'failed': [], 'stale_ai': [], 'countries': []}
+    ch = {}
+    for c, prof, new, stale, stale_ai, known in _profile_work(meta, countries):
+        params, preset = logo_style.normalize(prof.get('params')), prof.get('preset') or ''
+        n0 = len(ch)
+        rep['warned'] += known                 # still listed: they need a look, but are not rendered again
+        prof['warned'] = {k: v for k, v in (prof.get('warned') or {}).items() if k in known}
+        for k in new:
+            base, src = style_base(k, choices, meta, s_idx)
+            if not src:
+                rep['failed'].append(k); continue
+            w = []
+            try:
+                png = logo_style.render(src, params, w)
+            except Exception as e:
+                logger.warning(f"profile style {k}: {e}"); rep['failed'].append(k); continue
+            if w:
+                rep['warned'].append(k); prof['warned'][k] = _md5_file(src); continue
+            store.write(k, png, meta, base, preset, params, base_md5=_md5_file(src))
+            ch[k] = 'styled'
+        rep['applied'] += len(ch) - n0
+        rep['stale_ai'] += stale_ai
+        rep['countries'].append(c)
+        if stale:
+            r = style_restyle(stale, store, meta)
+            rep['restyled'] += r['restyled']; rep['failed'] += r['failed']
+    store.save(meta)
+    usb_package.save_choices(CFG['paths']['logo_choices'], ch)
+    logger.info(f"Saved country styles {rep['countries']}: {rep['applied']} applied, {rep['restyled']} re-rendered, "
+                f"{len(rep['warned'])} left unstyled (warning), {len(rep['stale_ai'])} outdated AI styles")
+    return rep
+
+
+def style_profile_delete(country):
+    store = _style_store(); meta = store.load()
+    gone = meta['profiles'].pop(str(country or '').upper(), None) is not None
+    store.save(meta)
+    return {'status': 'ok', 'deleted': gone}
 
 
 def style_base(key, choices, meta, s_idx):
@@ -842,6 +992,7 @@ def style_info():
             'countries': [{'code': c, 'name': logo_style.country_name(c), 'files': n}
                           for c, n in sorted(cnt.items(), key=lambda x: (-x[1], x[0]))],
             'styled': sum(1 for v in _choices().values() if v == 'styled'),
+            'profiles': style_profiles()['profiles'],
             'ai': _ai_info()}
 
 
@@ -889,6 +1040,8 @@ def style_apply(data):
     keys = _style_keys(data)
     path = CFG['paths']['logo_choices']
     choices = _choices()
+    if data.get('action') == 'restyle':
+        return style_restyle(keys)
     if data.get('action') == 'clear':
         ch = {k: None for k in keys if choices.get(k) == 'styled'}
         usb_package.save_choices(path, ch)
@@ -929,11 +1082,21 @@ def style_apply(data):
         store.write(k, png, meta, base, preset + (f'+ai:{provider}' if k in ai_keys else ''), params,
                     base_md5=_md5_file(src))
         ch[k] = 'styled'
+    country = str(data.get('country') or '').upper()
+    if data.get('profile') and country:
+        prof = meta['profiles'].get(country) or {}
+        # exclusions add up across applies (a preview shows only a page of the files); applied files leave the list
+        exclude = (set(prof.get('exclude') or []) | excl) - set(ch)
+        meta['profiles'][country] = {'preset': preset, 'params': params, 'exclude': sorted(exclude),
+                                     'time': time.strftime('%Y-%m-%d %H:%M:%S')}
+        if prof.get('params') == params:       # same style: the ⚠ files stay known (new params = try them again)
+            meta['profiles'][country]['warned'] = prof.get('warned') or {}
     store.save(meta)
     usb_package.save_choices(path, ch)
     logger.info(f"Logo style '{preset}': {len(ch)} applied, {skipped} excluded, {warned} skipped (warning), "
                 f"{len(failed)} failed; {params}")
-    return {'status': 'ok', 'applied': len(ch), 'excluded': skipped, 'warned': warned, 'failed': failed[:20]}
+    return {'status': 'ok', 'applied': len(ch), 'excluded': skipped, 'warned': warned, 'failed': failed[:20],
+            'profile': bool(data.get('profile') and country)}
 
 
 def style_ai_prepare(data):
@@ -1181,7 +1344,8 @@ class StationViewerHandler(http.server.SimpleHTTPRequestHandler):
         elif self.path == '/api/usb_package': self.handle_usb_package()
         elif self.path == '/api/logo_versions': self.handle_logo_versions()
         elif self.path == '/api/logo_changes': self.handle_logo_changes()
-        elif self.path in ('/api/style_preview', '/api/style_apply', '/api/style_presets', '/api/style_ai'): self.handle_style()
+        elif self.path in ('/api/style_preview', '/api/style_apply', '/api/style_presets', '/api/style_ai',
+                           '/api/style_profile'): self.handle_style()
         # /api/update_radiopolska: legacy alias kept for older bookmarks/scripts.
         elif self.path in ('/api/update', '/api/update_radiopolska'): self.handle_update()
         elif self.path == '/api/update_cancel':
@@ -1595,12 +1759,21 @@ class StationViewerHandler(http.server.SimpleHTTPRequestHandler):
             data = json.loads(self.rfile.read(length).decode()) if length else {}
             if self.path == '/api/style_presets':
                 return self._send_json(style_preset(data))
+            if self.path == '/api/style_profile' and data.get('action') != 'apply':
+                if data.get('action') == 'delete':
+                    return self._send_json(style_profile_delete(data.get('country')))
+                return self._send_json(style_profiles())
+            if self.path == '/api/style_profile' and ford_db.PROGRESS.snapshot().get('running'):
+                return self._send_json({'status': 'error', 'error': tr('err.update_running')}, 409)
             # not during a build or set swap: the sources and styled_dir are in use
             if not SET_LOCK.acquire(blocking=False):
                 return self._send_json({'status': 'error', 'error': tr('err.busy')}, 409)
             try:
                 if self.path == '/api/style_ai':
                     job = style_ai_prepare(data)
+                elif self.path == '/api/style_profile':
+                    cs = data.get('countries')
+                    return self._send_json(style_profile_apply([str(c).upper() for c in cs] if isinstance(cs, list) else None))
                 else:
                     fn = style_preview if self.path == '/api/style_preview' else style_apply
                     return self._send_json(fn(data))
@@ -2050,26 +2223,34 @@ def _bind_server(host, port, tries=20):
     sys.exit(f"No free port between {port} and {port + tries}. Start with --port <number>.")
 
 
-def run(cfg, source, log_file='sync_log.txt', config_path='config.yaml', open_browser=False):
-    """Configure the runtime context from cfg/source and start the threaded server.
+def configure(cfg, source, config_path='config.yaml'):
+    """Set the runtime context (paths, catalog) and extract the loaded image for previews.
 
-    open_browser: open the UI in the default browser once the port is bound.
+    Used by run() and by the CLI (auto_update.py), which calls the same functions without a server.
     """
-    global CFG, SOURCE, T, INDEX_TEMPLATE, PORT, LOGO_DIR_NAME, LOGO_DIR, MOUNT_DIR
+    global CFG, SOURCE, T, LOGO_DIR_NAME, LOGO_DIR, MOUNT_DIR
     global DB_FM, DB_DAB, DB_OCR, IMG_ORIG, IMG_OUT, WORK_DIR, CONFIG_PATH
     CFG, SOURCE, CONFIG_PATH = cfg, source, config_path
     p = cfg['paths']
-    PORT = cfg['port']
     LOGO_DIR_NAME = p['logo_dir']; LOGO_DIR = os.path.abspath(p['logo_dir'])
     MOUNT_DIR = p['mount_dir']; DB_FM = p['db_fm']; DB_DAB = p['db_dab']; DB_OCR = p['db_ocr']
     IMG_ORIG = p['image']; IMG_OUT = p['image_out']; WORK_DIR = p['work_dir']
     T = i18n.catalog()
     T['_btn_update'] = i18n.t('btn.update_source', source=source.name)
-    with open(os.path.join(WEB_DIR, 'index.html'), 'r', encoding='utf-8') as f:
-        INDEX_TEMPLATE = f.read()
-
     check_db_writable()
     ensure_mounted()
+
+
+def run(cfg, source, log_file='sync_log.txt', config_path='config.yaml', open_browser=False):
+    """Configure the runtime context from cfg/source and start the threaded server.
+
+    open_browser: open the UI in the default browser once the port is bound.
+    """
+    global INDEX_TEMPLATE, PORT
+    configure(cfg, source, config_path)
+    PORT = cfg['port']
+    with open(os.path.join(WEB_DIR, 'index.html'), 'r', encoding='utf-8') as f:
+        INDEX_TEMPLATE = f.read()
     host = (cfg.get('server') or {}).get('host') or '127.0.0.1'
     httpd, PORT = _bind_server(host, PORT)
     if host in ('127.0.0.1', 'localhost', '::1'):

@@ -91,6 +91,10 @@ def _utf8_output():
 
 def main():
     _ensure_deps()                       # before importing config (it needs PyYAML)
+    if sys.argv[1:2] == ['auto']:
+        # `LogosUpdater auto ...` = auto_update.py (the ready-made program has no separate script)
+        import auto_update
+        sys.exit(auto_update.main(_fix_windows_argv(sys.argv[2:])))
     import config as _cfg_paths
     # Run in the data directory so config.yaml / DBs / images resolve next to the
     # script (from source) or next to the executable (PyInstaller bundle, where

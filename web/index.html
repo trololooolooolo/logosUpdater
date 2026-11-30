@@ -30,6 +30,7 @@
         </fieldset>
         <fieldset class="tool-group"><legend data-i18n="grp.logos">Logos</legend>
             <button class="secondary" onclick="openStyle()" data-i18n-title="style.btn_title"><span data-i18n="style.btn">Logo style</span> <span id="styleCount"></span></button>
+            <button id="profBtn" class="secondary" style="display:none" onclick="applyProfiles()" data-i18n-title="prof.btn_title"></button>
             <button class="secondary" data-advanced onclick="openVersions()" data-i18n-title="ver.btn_title"><span data-i18n="ver.btn">Logo versions</span> <span id="verCount"></span></button>
         <span class="logo-bg-ctl" data-i18n-title="ctrl.bg_title"><span data-i18n="ctrl.bg">Background</span>
             <select id="logoBg" onchange="logoBgChanged()">
@@ -155,11 +156,13 @@
                 <option value="image" data-i18n="ver.f_image">Chosen: image</option>
                 <option value="sync5" data-i18n="ver.f_sync5">Chosen: logos_sync5</option>
                 <option value="styled" data-i18n="ver.f_styled">Chosen: styled</option>
+                <option value="stale" data-i18n="ver.f_stale">Outdated style</option>
             </select>
             <input type="text" id="verSearch" data-i18n-ph="ver.search" placeholder="Search..." onkeyup="renderVersions()">
             <button class="secondary" onclick="bulkVersions('image')" data-i18n="ver.all_image">All shown: image</button>
             <button class="secondary" onclick="bulkVersions('sync5')" data-i18n="ver.all_sync5">All shown: logos_sync5</button>
             <button class="secondary" onclick="bulkVersions(null)" data-i18n="ver.all_clear">Clear shown</button>
+            <button id="verRestyle" class="secondary" style="display:none" onclick="restyleStale()" data-i18n-title="ver.restyle_title"></button>
         </div>
         <div id="verGrid" class="ver-grid"></div>
         <div style="flex:0 0 auto;margin-top:12px;display:flex;align-items:center;gap:8px;flex-wrap:wrap">
@@ -196,6 +199,11 @@
                 <button class="secondary" onclick="styleSavePreset()" data-i18n="style.preset_save">Save as…</button>
                 <button class="secondary" id="stylePresetDel" onclick="styleDeletePreset()" data-i18n="style.preset_delete">Delete</button>
             </div>
+        </div>
+        <div id="styleProfile" class="small style-profile" style="flex:0 0 auto">
+            <label data-i18n-title="prof.remember_title"><input type="checkbox" id="styleRemember" checked> <span data-i18n="prof.remember">💾 Remember as this country's style (applied to new logos)</span></label>
+            <span id="styleProfInfo"></span>
+            <button class="secondary" id="styleProfDel" onclick="styleProfileDelete()" data-i18n="prof.delete">Forget saved style</button>
         </div>
         <div id="styleParams" class="style-params" style="flex:0 0 auto"></div>
         <div class="style-bar" style="flex:0 0 auto">

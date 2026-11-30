@@ -680,6 +680,7 @@ function _verShown() {
         if(f==='undecided' && c) return false;
         if(f==='pending' && st!=='pending') return false;
         if(['image','sync5','styled'].includes(f) && c!==f) return false;
+        if(f==='stale' && !it.style_stale) return false;
         return !q || (it.key+' '+it.stations.join(' ')).toUpperCase().includes(q);
     });
 }
@@ -699,6 +700,10 @@ function renderVersions() {
             const im=document.createElement('img'); im.src=url; im.loading='lazy';
             const l=document.createElement('div'); l.className='ver-label'; l.textContent=label;
             if(it.in_pkg===v) { const b=document.createElement('span'); b.className='ver-inpkg'; b.textContent=T['ver.in_pkg']; b.title=tr('ver.in_pkg_title', {image:VERS.image}); l.appendChild(b); }
+            if(v==='styled' && it.style_stale) {
+                const b=document.createElement('span'); b.className='ver-stale'; b.textContent=T['ver.stale'];
+                b.title=T[it.style_ai ? 'ver.stale_ai_title' : 'ver.stale_title']; o.title=b.title; l.appendChild(b);
+            }
             o.appendChild(im); o.appendChild(l);
             o.onclick=()=>{ VER_EDIT[it.key] = (c===v) ? null : v; renderVersions(); };
             opts.appendChild(o);
@@ -707,7 +712,23 @@ function renderVersions() {
     });
     const all=VERS.map(_verState), cnt=k=>all.filter(x=>x===k).length;
     const changed=Object.keys(VER_EDIT).filter(k=>VER_EDIT[k]!==(VERS.find(i=>i.key===k)||{}).choice).length;
+    const stale=VERS.filter(it=>it.style_stale && !it.style_ai).length, rb=document.getElementById('verRestyle');
+    rb.style.display = stale ? '' : 'none'; rb.textContent = tr('ver.restyle', {n:stale});
     document.getElementById('verInfo').textContent = tr('ver.info', {total:VERS.length, undecided:cnt('undecided'), pending:cnt('pending'), changed:changed, image:VERS.image});
+}
+async function restyleStale() {
+    const keys=VERS.filter(it=>it.style_stale && !it.style_ai).map(it=>it.key);
+    if(!keys.length) return;
+    setBusy(true);
+    try {
+        const d = await (await fetch('/api/style_apply', {method:'POST', body:JSON.stringify({action:'restyle', keys})})).json();
+        setBusy(false);
+        if(d.status!=='ok') return toast(T['err.prefix']+(d.error||JSON.stringify(d)),'err');
+        toast(tr('toast.restyled', {n:d.restyled, ai: d.ai.length ? tr('toast.restyled_ai', {n:d.ai.length}) : ''}), 'ok');
+        const q=document.getElementById('verSearch').value, f=document.getElementById('verFilter').value, ed=VER_EDIT;
+        await openVersions(); VER_EDIT=ed; document.getElementById('verSearch').value=q; document.getElementById('verFilter').value=f;
+        renderVersions(); refreshPkgStatus();
+    } catch(e) { setBusy(false); toast(T['err.prefix']+e,'err'); }
 }
 function bulkVersions(v) { _verShown().forEach(it=>VER_EDIT[it.key]=v); renderVersions(); }
 async function saveVersions(build) {
@@ -808,7 +829,8 @@ async function openStyle() {
         let last={}; try { last=JSON.parse(localStorage.getItem('lu_style')||'{}'); } catch(e) {}
         STYLE.preset = (last.preset && d.presets[last.preset]) ? last.preset : 'white';
         STYLE.params = Object.assign({}, d.presets[STYLE.preset], last.preset===STYLE.preset ? (last.params||{}) : {});
-        _fillPresets(d.presets); renderStyleParams();
+        _fillPresets(d.presets); renderStyleParams(); _profBtn(d.profiles);
+        if(!sel.length) _styleUseProfile(); else _styleProfile();
         const pv=document.getElementById('styleAiProv');
         Array.from(pv.options).forEach(o=>{ o.disabled=!d.ai.available[o.value]; o.textContent=(o.value==='kie'?'kie.ai':'Gemini')+(d.ai.available[o.value]?'':' — '+T['style.ai_no_key_short']); });
         pv.value = d.ai.available[d.ai.provider] ? d.ai.provider : (Object.keys(d.ai.available).find(p=>d.ai.available[p]) || d.ai.provider);
@@ -818,7 +840,50 @@ async function openStyle() {
     } catch(e) { setBusy(false); toast(T['err.prefix']+e,'err'); }
 }
 function _styleCount(n) { document.getElementById('styleCount').textContent = n ? `(${n})` : ''; }
-async function refreshStyleCount() { try { const d=await (await fetch('/api/style_info')).json(); if(d.status==='ok') _styleCount(d.styled); } catch(e) {} }
+async function refreshStyleCount() { try { const d=await (await fetch('/api/style_info')).json(); if(d.status==='ok') { _styleCount(d.styled); _profBtn(d.profiles); } } catch(e) {} }
+// saved country styles (💾 in 🖌): new logo files of the country get the same style
+function _profBtn(profiles) {
+    const b=document.getElementById('profBtn'), n=(profiles||[]).reduce((a,p)=>a+p.new+p.stale,0);
+    b.style.display = n ? '' : 'none'; b.textContent = tr('prof.btn', {n});
+}
+async function applyProfiles() {
+    setBusy(true);
+    try {
+        const r = await fetch('/api/style_profile', {method:'POST', body:JSON.stringify({action:'apply'})}), d = await r.json();
+        setBusy(false);
+        if(d.status!=='ok') return toast(T['err.prefix']+(d.error||JSON.stringify(d)),'err');
+        let msg=tr('toast.prof_applied', {applied:d.applied, restyled:d.restyled, warned:d.warned.length});
+        if(d.warned.length) msg+='\n'+tr('toast.prof_warned', {list:d.warned.slice(0,8).join(', ')+(d.warned.length>8?' …':'')});
+        if(d.stale_ai.length) msg+='\n'+trm('toast.prof_stale_ai', {n:d.stale_ai.length});
+        toast(msg+'\n'+trm('toast.style_build_hint'), 'ok', 15000);
+        refreshPkgStatus(); refreshStyleCount();
+    } catch(e) { setBusy(false); toast(T['err.prefix']+e,'err'); }
+}
+function _styleProfile() {
+    const isC=(document.querySelector('input[name=styleScope]:checked')||{}).value==='country';
+    const c=document.getElementById('styleCountry').value, p=(STYLE.info.profiles||[]).find(x=>x.country===c);
+    document.getElementById('styleProfile').style.display = isC ? '' : 'none';
+    document.getElementById('styleProfInfo').textContent = p
+        ? tr('prof.info', {preset:T['style.preset_'+p.preset]||p.preset, time:p.time||'', n:p.new, x:p.exclude}) : '';
+    document.getElementById('styleProfDel').style.display = p ? '' : 'none';
+    return p;
+}
+async function styleProfileDelete() {
+    const c=document.getElementById('styleCountry').value;
+    const d = await (await fetch('/api/style_profile', {method:'POST', body:JSON.stringify({action:'delete', country:c})})).json();
+    if(d.status!=='ok') return toast(T['err.prefix']+(d.error||JSON.stringify(d)),'err');
+    STYLE.info.profiles=(STYLE.info.profiles||[]).filter(x=>x.country!==c); _styleProfile(); _profBtn(STYLE.info.profiles);
+    toast(T['toast.prof_deleted'],'ok');
+}
+function _styleUseProfile() {
+    // the country has a saved style: start from it (not from this browser's last pick)
+    const p=_styleProfile();
+    if(p && STYLE.info.presets) {
+        STYLE.preset = STYLE.info.presets[p.preset] ? p.preset : STYLE.preset;
+        STYLE.params = Object.assign({}, STYLE.info.presets[STYLE.preset]||{}, p.params||{});
+        _fillPresets(STYLE.info.presets); renderStyleParams();
+    }
+}
 function closeStyle() { document.getElementById('styleModal').style.display='none'; }
 function _fillPresets(presets) {
     const ps=document.getElementById('stylePreset'); ps.innerHTML='';
@@ -859,7 +924,7 @@ function renderStyleParams() {
         box.appendChild(l);
     });
 }
-function styleScopeChanged() { STYLE.excl.clear(); STYLE.force.clear(); STYLE.ai={}; _styleAiLabel(); stylePreview(true); }
+function styleScopeChanged() { STYLE.excl.clear(); STYLE.force.clear(); STYLE.ai={}; _styleAiLabel(); _styleUseProfile(); stylePreview(true); }
 async function stylePreview(reset) {
     const scope=_styleScope(), seq=++STYLE.seq;
     if(reset) { STYLE.items=[]; STYLE.total=0; }
@@ -982,10 +1047,12 @@ async function styleApply(build) {
         const d = await (await fetch('/api/style_apply', {method:'POST', body:JSON.stringify(Object.assign({
             params:STYLE.params, preset:STYLE.preset, exclude:[...STYLE.excl], force:[...STYLE.force],
             ai:Object.keys(STYLE.ai).filter(k=>!STYLE.ai[k].error), provider:STYLE.aiProvider||undefined,
-            skip_warn:document.getElementById('styleSkipWarn').checked}, scope))})).json();
+            skip_warn:document.getElementById('styleSkipWarn').checked,
+            profile: !!scope.country && document.getElementById('styleRemember').checked}, scope))})).json();
         if(d.status!=='ok') { setBusy(false); return toast(T['err.prefix']+(d.error||JSON.stringify(d)),'err'); }
         try { localStorage.setItem('lu_style', JSON.stringify({preset:STYLE.preset, params:STYLE.params})); } catch(e) {}
         let msg=tr('toast.style_applied', {applied:d.applied, excluded:d.excluded, warned:d.warned, failed:d.failed.length});
+        if(d.profile) msg += '\n' + T['toast.prof_saved'];
         if(build) {
             const b = await (await fetch('/api/rebuild_image', {method:'POST', body:JSON.stringify({overwrite:false})})).json();
             if(b.status!=='ok') { setBusy(false); return toast(T['err.prefix']+(b.error||JSON.stringify(b)),'err'); }

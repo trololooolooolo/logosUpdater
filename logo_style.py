@@ -442,7 +442,7 @@ class Store:
                 m = json.load(f)
         except (OSError, ValueError):
             m = {}
-        m.setdefault('files', {}); m.setdefault('presets', {})
+        m.setdefault('files', {}); m.setdefault('presets', {}); m.setdefault('profiles', {})
         return m
 
     def save(self, m):

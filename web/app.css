@@ -156,6 +156,7 @@ a:hover { text-decoration: underline; color: #569cd6; }
 .ver-opt.chosen { border-color: #4caf50; background: #1f3a2a; }
 .ver-opt img { width: 100%; height: 96px; object-fit: contain; background: #fff; border-radius: 3px; }
 .ver-label { font-size: 0.8em; margin-top: 4px; color: #ccc; }
+.ver-stale { display: inline-block; margin-left: 6px; padding: 0 5px; border-radius: 3px; background: #b7791f; color: #fff; font-size: 0.85em; cursor: help; }
 .ver-inpkg { display: inline-block; margin-left: 6px; padding: 0 5px; border-radius: 3px; background: #2b6cb0; color: #fff; font-size: 0.85em; }
 .pkg-tag.pkg-pending { color: #ff8a65; }
 .pkg-tag.pkg-differs, .pkg-tag.pkg-pending { cursor: pointer; text-decoration: underline dotted; }
@@ -217,3 +218,6 @@ body.has-logo-bg .style-card .ver-opt img { background: var(--logo-bg); }
 .set-fields input[type=checkbox] { width: auto; justify-self: start; }
 
 .upd-progress { color: var(--accent, #7cc4ff); max-width: 26em; }
+
+.style-profile { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 4px 0; }
+.style-profile #styleProfInfo { color: #bbb; }

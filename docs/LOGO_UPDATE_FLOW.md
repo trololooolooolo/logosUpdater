@@ -33,6 +33,10 @@ Wybór wersji dla pliku zapisuje się w `logo_choices.json` (`image` / `sync5` /
 
 ## 1. Aktualizacja ze źródła — wiersz po wierszu (`ford_db.download_missing_logos`)
 
+**Stacja = ECC + PI + częstotliwość, nigdy sam PI.** Polskie kody PI powtarzają się w różnych regionach: PI 3002 to
+Polskie Radio Katowice (89,3) i Bon Ton Radio Chełm (104,9). URL logo dobierany jest do wiersza po częstotliwości;
+wiersz bez URL (np. stacja Forda, której źródło nie zna) nie jest ani sprawdzany, ani przepinany.
+
 ```mermaid
 flowchart TD
     R[Wiersz bazy: ECC, PI, częstotliwość, LOGO_FILENAME] --> A{LOGO_FILENAME ustawione<br/>i plik istnieje<br/>w logos_sync5/ LUB w obrazie?}
@@ -41,7 +45,7 @@ flowchart TD
     M -- overwrite / add_new --> CHK([Do sprawdzenia → 2])
     A -- nie --> U{Źródło ma URL logo<br/>dla tej stacji i częstotliwości?}
     U -- nie --> NONE[[Bez zmian]]
-    U -- tak --> L{Wiersz ma pustą nazwę logo<br/>a stacja ECC+PI ma już plik?}
+    U -- tak --> L{Wiersz ma pustą nazwę logo<br/>a inny wiersz tej samej stacji ze źródła<br/>ECC+PI+ten sam URL ma już plik?}
     L -- tak --> REUSE[Wpisz istniejący plik stacji<br/>bez pobierania]
     L -- nie --> N[Nazwa = dotychczasowa nazwa wiersza<br/>albo plik zaplanowany już dla tego URL<br/>albo md5 URL]
     N --> H{Plik o tej nazwie istnieje?}
@@ -51,8 +55,9 @@ flowchart TD
 
 ## 2. Wykrycie zmiany (`logo_updates.detect`)
 
-Stacje, które pokazują ten sam plik i dostają ze źródła ten sam URL (np. sieć z jednym logo), tworzą **jednego**
-kandydata: jedna decyzja, ten sam obrazek. Rejestr `paths.logo_sources` (JSON, klucz `ECC/NAZWA|URL`) pamięta
+Wiersze baz, które pokazują ten sam plik i dostają ze źródła ten sam URL (np. sieć z jednym logo), tworzą **jednego**
+kandydata: jedna decyzja, ten sam obrazek. Kandydat pamięta dokładnie te wiersze (baza, PI, częstotliwość) i tylko
+je przepina. Kandydaci zapisani przez wersję 0.10.0 (bez listy wierszy) są odrzucani i wykrywani od nowa. Rejestr `paths.logo_sources` (JSON, klucz `ECC/NAZWA|URL`) pamięta
 wynik sprawdzenia: `same`, `pending`, `keep` (użytkownik zostawił stare) albo `applied`.
 
 ```mermaid
@@ -73,7 +78,8 @@ Piksele porównujemy po przeskalowaniu (RGBA; całkiem przezroczyste piksele lic
 Ten sam obrazek zapisany innym koderem nie jest więc „zmianą”.
 
 **Wstępny wybór w oknie** = tryb aktualizacji, z dwoma wyjątkami:
-- plik używają też **inne stacje** (inne ECC+PI z innym URL) → `add_new`, a „nadpisz” jest niedostępne;
+- plik pokazują też **inne wiersze** baz (inna stacja albo częstotliwość bez tego URL) → `add_new`, a „nadpisz” jest
+  niedostępne;
 - w 🎨 ręcznie wybrano wersję **z obrazu** → `keep`. Użytkownik może mimo to wybrać „nadpisz”, co zmieni wybór na `sync5`.
 
 ## 3. Decyzja dla zmienionego logo (`logo_updates.apply`)
@@ -89,7 +95,7 @@ flowchart TD
     OWS -- nie --> OWC[logo_choices = sync5, gdy obraz ma ten plik<br/>budowa weźmie nową wersję]
     OWS -- lokalny 🖌 --> RS[Styl przeliczony z nowego obrazka<br/>tymi samymi params; base = sync5, base_md5<br/>wybór zostaje styled]
     OWS -- AI 🤖 --> AI[Styl usunięty: plik → backup, wpis z _meta.json<br/>wybór → sync5 — ponowne AI tylko ręcznie, płatne]
-    M -- dodaj jako nowy --> AN[Nowy plik md5 URL w logos_sync5<br/>gdy ta nazwa ma inny obrazek: md5 URL+treści<br/>wiersze TYCH stacji w obu bazach przepięte]
+    M -- dodaj jako nowy --> AN[Nowy plik md5 URL w logos_sync5<br/>gdy ta nazwa ma inny obrazek: md5 URL+treści<br/>TYLKO wiersze kandydata przepięte<br/>PI+częstotliwość, obie bazy]
     AN --> ANS{Stary plik miał styl?}
     ANS -- lokalny 🖌 --> INH[Nowy plik dostaje ten sam styl<br/>wybór styled]
     ANS -- AI 🤖 / brak --> PLAIN[Nowy plik bez stylu]
@@ -101,6 +107,16 @@ Kopie zapasowe powstają tylko dla tego, co się faktycznie zmienia:
 - nadpisane pliki `sync5` i `styled` trafiają do `logos_sync5.bak-update-<data>/` (style do `_styled/`);
 - bazy dostają `*.bak-<data>` przy przepięciu wierszy;
 - `logo_choices.json` i `_meta.json` też dostają `*.bak-<data>`.
+
+Po **ręcznej** podmianie pliku bazowego (albo wczytaniu innego zestawu) okno 🎨 oznacza styl jako
+**⚠ nieaktualny**: md5 obecnej wersji bazowej ≠ `base_md5` z `_meta.json`, albo tej wersji już nie ma. Filtr
+„Nieaktualny styl” i przycisk **🖌 Przelicz nieaktualne** (`/api/style_apply` `{action:"restyle", keys}`) przeliczają
+style lokalne tymi samymi parametrami. Styl AI tylko ostrzega: ponowne AI jest płatne i ręczne.
+
+**Zapisany styl kraju** (💾 w 🖌, `_meta.json` `profiles`) obejmuje też pliki, które dopiero przyjdą: przycisk
+„🖌 Zapisany styl → nowe logo” albo `auto_update.py` nakładają go na pliki kraju bez stylu (poza wykluczonymi i ⚠)
+i przeliczają nieaktualne style lokalne. W CLI decyzje z 🔁 zapadają bez pytań: wstępny wybór każdego kandydata
+(tryb `--existing-logo` z wyjątkami jak wyżej).
 
 ## 4. Budowa obrazu (`build_logo_img.merge`) — bez zmian
 
@@ -135,7 +151,7 @@ ustawiają wybór pliku (`sync5` / `styled`), więc budowa bierze nową wersję 
 
 ## 6. Znane ograniczenia
 
-- `_meta.json` stylu ma teraz `base_md5`, ale 🎨 jeszcze nie ostrzega o stylu nieaktualnym po **ręcznej** podmianie
-  pliku bazowego (przez 🔁 styl zawsze jest przeliczany albo usuwany).
+- Styl nałożony przed wersją 0.10.0 nie ma `base_md5`, więc 🎨 nie wie, czy jest aktualny (bez ostrzeżenia).
+  Wystarczy go raz nałożyć ponownie albo przeliczyć.
 - Kandydat, który już czeka na decyzję, nie jest odświeżany, jeśli źródło w międzyczasie zmieni obrazek jeszcze raz.
   Zostanie odświeżony po decyzji „zostaw” i kolejnej aktualizacji.

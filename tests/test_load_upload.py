@@ -125,7 +125,8 @@ class Workflow(unittest.TestCase):
         iid = logo_updates.item_id('E2', 'ABC', url)
         store = logo_updates.Pending(self.cfg['paths']['logo_pending'])
         items = {}
-        store.put(items, {'id': iid, 'ecc': 'E2', 'pis': ['3001', '3002'], 'file': 'ABC', 'url': url, 'md5': 'x',
+        store.put(items, {'id': iid, 'ecc': 'E2', 'pis': ['3001', '3002'], 'rows': [['FM', '3001', '098500']],
+                          'file': 'ABC', 'url': url, 'md5': 'x',
                           'others': ['3A01'], 'shared': True, 'style': None, 'manual_image': False,
                           'default': 'add_new', 'names': []}, read(os.path.join(self.tmp.name, 'tree', 'E2', 'ABC.PNG')))
         store.save(items)
@@ -140,6 +141,80 @@ class Workflow(unittest.TestCase):
         code, d = self.req('/api/logo_changes', {'decisions': {iid: 'keep'}})
         self.assertEqual((code, d['keep'], d['left']), (200, 1, 0), d)
         self.assertEqual(self.req('/api/logo_changes')[1]['items'], [])
+
+    def test_stale_style_warning(self):
+        """🎨 flags a style whose base picture changed; 'restyle' re-renders it from the new one."""
+        self.req('/api/load_upload', *self.files())
+        d = os.path.join(server.LOGO_DIR, 'E2'); os.makedirs(d, exist_ok=True)
+        sync5 = os.path.join(d, 'ABC.PNG')
+        im = Image.new('RGBA', (160, 120), (0, 0, 0, 0)); im.paste((200, 0, 0, 255), (40, 30, 120, 90)); im.save(sync5)
+        self.assertEqual(self.req('/api/logo_versions', {'choices': {'E2/ABC.PNG': 'sync5'}})[0], 200)
+        code, r = self.req('/api/style_apply', {'keys': ['E2/ABC.PNG'], 'preset': 'white', 'params': {}})
+        self.assertEqual((code, r['applied']), (200, 1), r)
+
+        def item():
+            return next(i for i in self.req('/api/logo_versions')[1]['items'] if i['key'] == 'E2/ABC.PNG')
+        self.assertEqual((item()['style_stale'], item()['style_ai']), (False, False))
+        styled = os.path.join(self.cfg['paths']['styled_dir'], 'E2', 'ABC.PNG')
+        before = read(styled)
+        im.paste((0, 0, 200, 255), (10, 10, 60, 60)); im.save(sync5)        # base replaced by hand
+        self.assertTrue(item()['style_stale'])
+        code, r = self.req('/api/style_apply', {'action': 'restyle', 'keys': ['E2/ABC.PNG']})
+        self.assertEqual((code, r['restyled'], r['ai']), (200, 1, []), r)
+        self.assertFalse(item()['style_stale'])
+        self.assertNotEqual(read(styled), before)
+        # an AI style is never redrawn by restyle (paid call): reported instead
+        meta = os.path.join(self.cfg['paths']['styled_dir'], '_meta.json')
+        m = json.loads(read(meta)); m['files']['E2/ABC.PNG']['preset'] = 'white+ai:gemini'
+        with open(meta, 'w') as f: json.dump(m, f)
+        im.paste((0, 200, 0, 255), (100, 60, 150, 110)); im.save(sync5)
+        self.assertEqual((item()['style_stale'], item()['style_ai']), (True, True))
+        code, r = self.req('/api/style_apply', {'action': 'restyle', 'keys': ['E2/ABC.PNG']})
+        self.assertEqual((r['restyled'], r['ai']), (0, ['E2/ABC.PNG']), r)
+
+    def test_country_style_profile(self):
+        """💾 a style saved for a country goes onto new logo files of it; ⚠ ones stay unstyled."""
+        self.req('/api/load_upload', *self.files())
+        code, r = self.req('/api/style_apply', {'country': 'E2-3', 'preset': 'white', 'params': {}, 'profile': True})
+        self.assertEqual((code, r['applied'], r['profile']), (200, 1, True), r)
+        _, d = self.req('/api/style_profile', {})
+        self.assertEqual([(p['country'], p['preset'], p['new']) for p in d['profiles']], [('E2-3', 'white', 0)])
+        # an update brings two new files: a real logo and a plain blob (⚠)
+        d5 = os.path.join(server.LOGO_DIR, 'E2'); os.makedirs(d5, exist_ok=True)
+        im = Image.new('RGBA', (160, 120), (255, 255, 255, 255))
+        for x in range(20, 140, 12):
+            im.paste((200, 0, 0, 255), (x, 30, x + 6, 90))
+        im.save(os.path.join(d5, 'NEW1.PNG'))
+        Image.new('RGBA', (160, 120), (0, 0, 0, 0)).save(os.path.join(d5, 'BLOB.PNG'))
+        c = sqlite3.connect(server.DB_FM)
+        c.execute("INSERT INTO fm_station_logo VALUES ('E2','3003','1','099100','NEW1')")
+        c.execute("INSERT INTO fm_station_logo VALUES ('E2','3004','1','099500','BLOB')")
+        c.execute("INSERT INTO fm_station_logo VALUES ('E3','4001','1','099500','NEW1')")   # other country, no profile
+        c.commit(); c.close()
+        _, d = self.req('/api/style_profile', {})
+        self.assertEqual(d['profiles'][0]['new'], 2)
+        code, r = self.req('/api/style_profile', {'action': 'apply'})
+        self.assertEqual((code, r['applied'], r['warned']), (200, 1, ['E2/BLOB.PNG']), r)
+        self.assertEqual(json.loads(read(self.cfg['paths']['logo_choices']))['E2/NEW1.PNG'], 'styled')
+        self.assertTrue(os.path.isfile(os.path.join(self.cfg['paths']['styled_dir'], 'E2', 'NEW1.PNG')))
+        # a second run changes nothing new; the blob is reported again (still needs a look) but no longer counts as new
+        self.assertEqual([(p['new'], p['warned']) for p in self.req('/api/style_profile', {})[1]['profiles']], [(0, 1)])
+        r = self.req('/api/style_profile', {'action': 'apply'})[1]
+        self.assertEqual((r['applied'], r['warned']), (0, ['E2/BLOB.PNG']))
+        # another picture under the same name: tried again
+        im.save(os.path.join(d5, 'BLOB.PNG'))
+        self.assertEqual(self.req('/api/style_profile', {})[1]['profiles'][0]['new'], 1)
+        r = self.req('/api/style_profile', {'action': 'apply'})[1]
+        self.assertEqual((r['applied'], r['warned']), (1, []))
+        # a file excluded with a click while saving stays out (even after its style is removed)
+        c = sqlite3.connect(server.DB_FM)
+        c.execute("INSERT INTO fm_station_logo VALUES ('E2','3005','1','100500','NEW2')"); c.commit(); c.close()
+        im.save(os.path.join(d5, 'NEW2.PNG'))
+        self.req('/api/style_apply', {'country': 'E2-3', 'preset': 'white', 'params': {}, 'profile': True,
+                                      'exclude': ['E2/NEW2.PNG']})
+        self.assertEqual(self.req('/api/style_profile', {})[1]['profiles'][0]['new'], 0)
+        self.assertEqual(self.req('/api/style_profile', {'action': 'delete', 'country': 'E2-3'})[1]['deleted'], True)
+        self.assertEqual(self.req('/api/style_profile', {})[1]['profiles'], [])
 
     def test_nothing_loaded(self):
         code, s = self.req('/api/session')

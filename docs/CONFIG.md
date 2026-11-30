@@ -121,6 +121,13 @@ another program. The console line `SERVER: http://127.0.0.1:<port>` shows the re
 browser is opened there. To pin a port, use `--port N` or `port: N` in `config.yaml`. The console
 shows only that line, warnings and errors (not every HTTP request).
 
+**Without the browser:** `python auto_update.py` (ready-made file: `LogosUpdater auto`) runs load →
+update → changed logos → saved country styles → build → USB `.zip` in one go. It reads the same
+`config.yaml` (`update.existing_logo` is the default for `--existing-logo`) and data directory; flags:
+`--load DIR` / `--usb`, `--no-database`, `--no-logos`, `--existing-logo keep|overwrite|add_new`,
+`--no-style`, `--force`, `--report FILE`, `--config`, `--lang`, `--debug`. See the
+[user guide](USER_GUIDE.md#automatic-update-without-the-browser).
+
 ## Settings
 
 | Key                 | Meaning |

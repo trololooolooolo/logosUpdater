@@ -47,6 +47,7 @@ plugins goes through one polite HTTP client (`fetcher.py`).
 | `logo_updates.py` | Logos that changed at the source: detection, pending candidates, per-station keep / overwrite / add-as-new (styles re-rendered or dropped, backups). |
 | `logo_style.py`, `logo_ai.py` | Logo restyling with Pillow (presets) and the optional AI redraw (user's own API key, cached). |
 | `usb_package.py` | The car package (`SyncMyMod/`, `autoinstall.sh` with backup and rollback), checks before packing, writing to a `.zip` or straight to a stick, the package status report. |
+| `auto_update.py` | CLI without the browser (also `LogosUpdater auto`): load → update → changed logos by `--existing-logo` → saved country styles (`server.style_profile_apply`) → build → USB zip; uses `server.configure()` and the same functions as the UI. |
 | `compare_sets.py`, `dedupe_logos.py`, `ocr_*.py`, `verify_mount.sh` | Optional helpers: compare two input sets, merge duplicate logo files, read logo text (OCR) for gallery suggestions, mount-test an image with the Linux kernel driver. |
 
 ## Data flow (end to end)
@@ -64,7 +65,8 @@ plugins goes through one polite HTTP client (`fetcher.py`).
 4. `ford_db.sync_database()` writes the Ford DBs (`ECC, STATION_ID, RECEIVER_TYPE, FREQUENCY, LOGO_FILENAME`), using `source.classify_freq()` for FM/DAB + 6-digit frequency, plus OCR-assisted logo matching. **Only the app's own rows (`RECEIVER_TYPE` 1/2) are updated — never the Ford originals (`F`/`D`).**
 5. `ford_db.download_missing_logos()` downloads missing images (through `fetcher`), resizes to 160×120, writes `logos_sync5/{ECC}/{name}.PNG`.
    Reuse first: a row whose file is already in `logos_sync5/` or in the loaded image is skipped; a row without a
-   logo takes the existing logo of the same station (ECC + PI); rows needing the same URL share one file named
+   logo takes the existing logo of the same source station (ECC + PI + the same logo URL — a PI alone is
+   not a station: Polish PI codes repeat by region); rows needing the same URL share one file named
    `md5(url)[:8]` (no copy per frequency). `dedupe_logos.py [--apply]` merges the per-frequency copies older
    versions made (DB rows re-pointed, backups `*.bak-<date>` and `logos_sync5.bak-dedupe-<date>/`).
    With `update.existing_logo` = `overwrite` / `add_new`, `logo_updates.detect()` also compares the source logo of
