@@ -86,7 +86,8 @@ class Workflow(unittest.TestCase):
              'db_dab': f'{w}/dab_station_logo.db', 'db_ocr': f'{w}/ocr.db', 'logo_dir': f'{d}/sync5',
              'mount_dir': f'{d}/mnt', 'work_dir': f'{d}/merged', 'inputs_dir': f'{d}/inputs',
              'usb_dir': f'{d}/usb', 'logo_choices': f'{d}/choices.json', 'styled_dir': f'{d}/styled',
-             'station_names': f'{d}/names.json'}
+             'station_names': f'{d}/names.json', 'logo_pending': f'{d}/pending',
+             'logo_sources': f'{d}/logo_sources.json'}
         self.cfg = config.deep_merge(config.DEFAULTS, {'paths': p})
         s = server
         s.CFG, s.SOURCE = self.cfg, None
@@ -115,6 +116,30 @@ class Workflow(unittest.TestCase):
         f = {k: (n, read(os.path.join(self.src, n))) for k, n in server.UPLOAD_FIELDS.items()}
         f.update(over)
         return multipart(f)
+
+    def test_logo_changes_api(self):
+        """🔁 list -> picture -> decisions (validated; applied under the lock)."""
+        import logo_updates
+        self.req('/api/load_upload', *self.files())
+        url = 'https://example.org/abc.png'
+        iid = logo_updates.item_id('E2', 'ABC', url)
+        store = logo_updates.Pending(self.cfg['paths']['logo_pending'])
+        items = {}
+        store.put(items, {'id': iid, 'ecc': 'E2', 'pis': ['3001', '3002'], 'file': 'ABC', 'url': url, 'md5': 'x',
+                          'others': ['3A01'], 'shared': True, 'style': None, 'manual_image': False,
+                          'default': 'add_new', 'names': []}, read(os.path.join(self.tmp.name, 'tree', 'E2', 'ABC.PNG')))
+        store.save(items)
+        code, d = self.req('/api/logo_changes')
+        self.assertEqual((code, len(d['items']), d['mode']), (200, 1, 'keep'))
+        self.assertEqual(d['items'][0]['new_url'], f'/api/logo_changes/img/{iid}.PNG')
+        with urllib.request.urlopen(self.base + d['items'][0]['new_url']) as r:
+            self.assertEqual(r.headers['Content-Type'], 'image/png')
+        with self.assertRaises(urllib.error.HTTPError):
+            urllib.request.urlopen(self.base + '/api/logo_changes/img/E2-..%2F..-AAAAAA.PNG')
+        self.assertEqual(self.req('/api/logo_changes', {'decisions': {iid: 'delete'}})[0], 400)
+        code, d = self.req('/api/logo_changes', {'decisions': {iid: 'keep'}})
+        self.assertEqual((code, d['keep'], d['left']), (200, 1, 0), d)
+        self.assertEqual(self.req('/api/logo_changes')[1]['items'], [])
 
     def test_nothing_loaded(self):
         code, s = self.req('/api/session')

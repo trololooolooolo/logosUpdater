@@ -294,17 +294,17 @@ def update_database(cfg, source, phase=None):
     return stats
 
 
-def update_logos(cfg, source, phase=None):
+def update_logos(cfg, source, phase=None, existing=None):
     """Switch 2: download the logo files that are missing locally.
 
     Uses the logo URLs already in `output.csv`; only if that cache is unusable
     does it fetch station data first.
     """
     refresh_station_data(cfg, source, allow_fetch=False, phase=phase)
-    return download_missing_logos(cfg, source, phase=phase)
+    return download_missing_logos(cfg, source, phase=phase, existing=existing)
 
 
-def run_update(cfg, source, database=True, logos=True, progress=None):
+def run_update(cfg, source, database=True, logos=True, progress=None, existing=None):
     """Run an update with the two independent switches. Returns a stats dict.
 
     `progress` (an UpdateProgress, default the module-wide PROGRESS) receives the
@@ -336,9 +336,10 @@ def run_update(cfg, source, database=True, logos=True, progress=None):
             stats["updated"] = db_stats.get("updated", 0)
             stats["skipped"] = db_stats.get("skipped", {})
         if logos and not progress.cancelled():
-            logo_stats = update_logos(cfg, source, phase=progress.phase)
+            logo_stats = update_logos(cfg, source, phase=progress.phase, existing=existing)
             stats["logos"] = logo_stats
             stats["downloaded"] = logo_stats.get("downloaded", 0)
+            stats["logo_changes"] = logo_stats.get("changes", 0)
             stats["updated"] += logo_stats.get("updated", 0)
     except Exception as e:  # noqa: BLE001
         info = _fetch_error_info(e)
@@ -353,7 +354,7 @@ def run_update(cfg, source, database=True, logos=True, progress=None):
     return stats
 
 
-def start_update(cfg, source, database=True, logos=True):
+def start_update(cfg, source, database=True, logos=True, existing=None):
     """Run the update in a background thread (UI polls PROGRESS). False if one is running."""
     if PROGRESS.snapshot().get("running"):
         return False
@@ -361,7 +362,7 @@ def start_update(cfg, source, database=True, logos=True):
 
     def work():
         try:
-            PROGRESS.finish(result=run_update(cfg, source, database, logos, PROGRESS))
+            PROGRESS.finish(result=run_update(cfg, source, database, logos, PROGRESS, existing))
         except Exception as e:  # noqa: BLE001
             logger.exception("update")
             PROGRESS.finish(error={"key": "err.source_failed", "fmt": {"source": source.name, "error": str(e)}})
@@ -477,12 +478,16 @@ def sync_database(cfg, source, web_stations):
     return totals
 
 
-def download_missing_logos(cfg, source, progress_every=50, phase=None):
+def download_missing_logos(cfg, source, progress_every=50, phase=None, existing=None):
     """Download MISSING logo images (urls already in output.csv) -> logos_sync5/.
 
     Goes through the shared rate-limited client (kind="image": content type and size
     checked); each distinct URL is downloaded at most once per run.
+    `existing` ("keep" | "overwrite" | "add_new", default `update.existing_logo`): with anything
+    but "keep", the source logos of stations that already HAVE a logo are downloaded too and a
+    changed picture becomes a pending candidate for a per-station decision (logo_updates.py).
     """
+    import logo_updates
     import sources
     from fetcher import BudgetExceeded, FetchError, RobotsDisallowed
     p = cfg["paths"]
@@ -490,7 +495,7 @@ def download_missing_logos(cfg, source, progress_every=50, phase=None):
     if not os.path.exists(CSV_FILE):
         logger.info("No output.csv — skipping logo download.")
         return {"downloaded": 0, "updated": 0}
-    url_map = {}
+    url_map, names = {}, {}
     with open(CSV_FILE, "r", encoding="utf-8") as f:
         rdr = csv.reader(f)
         next(rdr, None)
@@ -501,13 +506,26 @@ def download_missing_logos(cfg, source, progress_every=50, phase=None):
             is_dab, freq_db = source.classify_freq(r[2])
             url_map.setdefault((st["ecc"], r[0].strip().upper()), []).append(
                 (is_dab, freq_db, r[4].strip()))
+            names.setdefault((st["ecc"], r[0].strip().upper()), st["program"].strip())
     if not url_map:
         logger.info("output.csv has no logo URLs — refresh data first.")
         return {"downloaded": 0, "updated": 0}
 
     http = sources.shared_http(cfg)
-    # 1) plan: which DB rows need which file from which URL
+    in_image = image_logo_names(p.get("image"))
+
+    def have(ecc, name):
+        """The logo file exists already: in logos_sync5/ or in the loaded image."""
+        return bool(name) and (os.path.exists(os.path.join(logo_dir, ecc, f"{name}.PNG"))
+                               or f"{name.upper()}.PNG" in in_image.get(ecc, ()))
+
+    # 1) plan: which DB rows need which file from which URL. Reuse before download:
+    #    a row whose file exists (logos_sync5/ or the image) is left alone; a row without
+    #    a logo takes the existing logo of the same station (ECC+PI) in the same table;
+    #    rows that need the same URL share ONE file (no copy per frequency).
     plan = []          # (db_f, table, rowid, old_logo, fname, dst, url)
+    mode = existing if existing in logo_updates.MODES else logo_updates.mode_of(cfg)
+    have_logo = {}     # (ECC, PI, NAME) -> source URL, for stations that already show a logo
     for db_f, table, want_dab in [(p["db_fm"], "fm_station_logo", False),
                                   (p["db_dab"], "dab_station_logo", True)]:
         if not os.path.exists(db_f):
@@ -515,31 +533,63 @@ def download_missing_logos(cfg, source, progress_every=50, phase=None):
         conn = sqlite3.connect(db_f)
         rows = conn.execute(f"SELECT rowid, ECC, STATION_ID, FREQUENCY, LOGO_FILENAME FROM {table}").fetchall()
         conn.close()
-        for rowid, ecc, sid, freq, logo in rows:
+        station_logo = {}      # (ECC, PI) -> a logo name of that station whose file exists
+        for _, ecc, sid, _, logo in rows:
             ecc = (ecc or "").upper()
+            if logo and _LOGO_RE.fullmatch(logo) and have(ecc, logo):
+                station_logo.setdefault((ecc, (sid or "").upper()), logo)
+        by_url = {}            # (ECC, URL) -> file name planned in this run
+        for rowid, ecc, sid, freq, logo in rows:
+            ecc, sid_u = (ecc or "").upper(), (sid or "").upper()
             if not ecc:
                 continue
-            if logo and os.path.exists(os.path.join(logo_dir, ecc, f"{logo}.PNG")):
-                continue
             url = None
-            for is_dab, freq_db, u in url_map.get((ecc, (sid or "").upper()), []):
+            for is_dab, freq_db, u in url_map.get((ecc, sid_u), []):
                 if is_dab != want_dab:
                     continue
                 if want_dab or freq_db == freq or (freq_db and str(int(freq_db)) == str(freq)):
                     url = u
                     break
+            if logo and have(ecc, logo):
+                if url and _LOGO_RE.fullmatch(logo):
+                    have_logo.setdefault((ecc, sid_u, logo.upper()), url)
+                continue
             if not url:
                 continue
-            fname = logo or hashlib.md5(f"{sid}{freq}".encode("utf-8")).hexdigest()[:8].upper()
+            if not logo and (ecc, sid_u) in station_logo:
+                fname = station_logo[(ecc, sid_u)]          # existing file: no download
+            else:
+                fname = logo or by_url.get((ecc, url)) or logo_name_for_url(url)
             if not _LOGO_RE.fullmatch(fname):       # a name from a foreign DB must not become a path
                 continue
             dst_dir = safe_join(logo_dir, ecc)
             if not dst_dir:
                 continue
-            plan.append((db_f, table, rowid, logo or "", fname, os.path.join(dst_dir, f"{fname}.PNG"), url))
+            by_url.setdefault((ecc, url), fname)
+            if have(ecc, fname):
+                dst = None                                   # nothing to write
+            else:
+                dst = os.path.join(dst_dir, f"{fname}.PNG")
+            plan.append((db_f, table, rowid, logo or "", fname, dst, url))
 
     # 2) download (distinct URLs once), write files, then point the DB rows at them
-    urls = list(dict.fromkeys(u for *_, dst, u in plan if not os.path.exists(dst)))
+    urls = list(dict.fromkeys(u for *_, dst, u in plan if dst and not os.path.exists(dst)))
+    fetched = {}
+
+    def fetch_png(url):
+        """160x120 PNG of a logo URL (None on failure); fetched once per run."""
+        if url not in fetched:
+            fetched[url] = None
+            try:
+                resp = http.get(url, kind="image", url_check=LOGO_URL_CHECK)
+            except (RobotsDisallowed, BudgetExceeded):
+                raise
+            except FetchError as e:
+                logger.debug("download logo %s: %s", url, e)
+                return None
+            if resp.status == 200:
+                fetched[url] = resize_image(resp.content)
+        return fetched[url]
     if phase:
         phase("logos", len(urls))
     got, downloaded, failed = {}, 0, []
@@ -568,7 +618,7 @@ def download_missing_logos(cfg, source, progress_every=50, phase=None):
         logger.warning("%d logo download(s) failed, e.g. %s", len(failed), "; ".join(failed[:3]))
     updated, per_db = 0, {}
     for db_f, table, rowid, old, fname, dst, url in plan:
-        if not os.path.exists(dst):
+        if dst and not os.path.exists(dst):
             if url not in got:
                 continue
             os.makedirs(os.path.dirname(dst), exist_ok=True)
@@ -587,7 +637,172 @@ def download_missing_logos(cfg, source, progress_every=50, phase=None):
         updated += len(ups)
     logger.info("Logo download done: %d files from %d downloads, db updated %d, failed %d.",
                 downloaded, len(got), updated, len(failed))
-    return {"downloaded": downloaded, "updated": updated, "failed": len(failed)}
+    changes = 0
+    if mode != "keep" and have_logo and not source.cancelled():
+        for u, png in got.items():
+            fetched.setdefault(u, png)
+        changes = logo_updates.detect(cfg, have_logo, fetch_png, mode, cancelled=source.cancelled,
+                                      progress=source.progress, names=names, phase=phase)
+    return {"downloaded": downloaded, "updated": updated, "failed": len(failed), "changes": changes,
+            "pending": len(logo_updates.list_pending(cfg))}
+
+
+def logo_name_for_url(url):
+    """File name (no extension) of a downloaded logo: one per URL, so every row that
+    shows the same picture shares one file."""
+    return hashlib.md5(url.encode("utf-8")).hexdigest()[:8].upper()
+
+
+def image_logo_names(img):
+    """{ECC: {NAME.PNG upper}} of the logos in the loaded image ({} if there is none)."""
+    if not img or not os.path.isfile(img):
+        return {}
+    try:
+        import usb_package
+        return usb_package.image_index(img)
+    except Exception as e:  # noqa: BLE001  - a broken image just means "nothing to reuse"
+        logger.warning("Cannot list logos in %s: %s", img, e)
+        return {}
+
+
+def dedupe_logos(cfg, apply=False):
+    """Merge byte-identical files in logos_sync5/ (the old download naming saved one copy per
+    station frequency) so that every picture is stored once per ECC folder.
+
+    Only files the loaded DBs use are touched: an unused file may belong to another input set.
+    Files the image has under the same name (another version of an image logo) stay too.
+    Within an ECC folder, files with the same content AND the same version pick (logo_choices;
+    for "styled" also the same styled file) merge into one: the name under which the loaded
+    image already holds that picture (the copy goes away), else the name most DB rows use.
+    With ``apply=True``: the DBs, logo_choices and the styled metadata are backed up
+    (``*.bak-<stamp>``), DB rows re-pointed (both DBs), the removed files - and their styled
+    versions - MOVED to ``<logo_dir>.bak-dedupe-<stamp>/``. Returns a report.
+    """
+    import shutil
+    import usb_package
+    p = cfg["paths"]
+    logo_dir = p["logo_dir"]
+    img = p.get("image")
+    index = image_logo_names(img)
+    choices_path = p.get("logo_choices") or ""
+    choices = usb_package.load_choices(choices_path) if choices_path else {}
+    styled_dir = p.get("styled_dir") or ""
+
+    def md5_file(path):
+        with open(path, "rb") as f:
+            return hashlib.md5(f.read()).hexdigest()
+
+    dbs = [(p["db_fm"], "fm_station_logo"), (p["db_dab"], "dab_station_logo")]
+    refs = Counter()
+    for db_f, table in dbs:
+        if os.path.exists(db_f):
+            conn = sqlite3.connect(db_f)
+            for ecc, logo in conn.execute(f"SELECT ECC, LOGO_FILENAME FROM {table}"):
+                if logo:
+                    refs[((ecc or "").upper(), logo.upper())] += 1
+            conn.close()
+
+    groups, skipped = {}, Counter()
+    eccs = sorted(e for e in os.listdir(logo_dir)
+                  if not e.startswith(".") and os.path.isdir(os.path.join(logo_dir, e))) \
+        if os.path.isdir(logo_dir) else []
+    for ecc in eccs:
+        E = ecc.upper()
+        for fn in sorted(os.listdir(os.path.join(logo_dir, ecc))):
+            stem, ext = os.path.splitext(fn)
+            if ext.upper() != ".PNG" or not _LOGO_RE.fullmatch(stem):
+                continue
+            if fn.upper() in index.get(E, ()):
+                skipped["image_has_name"] += 1
+                continue
+            if not refs[(E, stem.upper())]:
+                skipped["unused"] += 1
+                continue
+            key = f"{E}/{fn.upper()}"
+            pick = choices.get(key)
+            styled = None
+            if pick == "styled":
+                sp = os.path.join(styled_dir, ecc, fn) if styled_dir else ""
+                if not (sp and os.path.isfile(sp)):
+                    skipped["styled_missing"] += 1
+                    continue
+                styled = md5_file(sp)
+            h = md5_file(os.path.join(logo_dir, ecc, fn))
+            groups.setdefault((E, h), {}).setdefault((pick, styled), []).append((ecc, stem))
+
+    # content hashes of the image logos, only for pictures logos_sync5 has
+    img_hash = {}
+    want = {k for k in groups}
+    if index and want:
+        from qnx6fs import QNX6Reader
+        with QNX6Reader(img) as r:
+            for E in {E for E, _ in want}:
+                for name, inode in sorted((index.get(E) or {}).items()):
+                    h = hashlib.md5(r.read_inode_data(inode)).hexdigest()
+                    if (E, h) in want:
+                        img_hash.setdefault((E, h), name[:-4])
+
+    moves, renames, to_image = [], {}, 0       # renames: (ECC, OLD upper) -> kept name
+    for (E, h), variants in groups.items():
+        for (pick, _), files in variants.items():
+            keep = img_hash.get((E, h)) if pick is None else None   # a picked style stays with its file
+            if keep:
+                to_image += len(files)
+            elif len(files) < 2:
+                continue
+            else:
+                keep = max(files, key=lambda f: (refs[(E, f[1].upper())], -files.index(f)))[1]
+            for ecc, stem in files:
+                if stem != keep:
+                    moves.append((ecc, stem))
+                    renames[(E, stem.upper())] = keep
+    report = {"groups": sum(1 for vs in groups.values() for fs in vs.values() if len(fs) > 1),
+              "files_removed": len(moves), "rows_repointed": sum(refs[k] for k in renames),
+              "into_image_logo": to_image, "skipped": dict(skipped), "backup": None}
+    if not apply or not moves:
+        return report
+
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    for db_f, table in dbs:
+        if os.path.exists(db_f):
+            conn = sqlite3.connect(db_f)
+            bak = sqlite3.connect(f"{db_f}.bak-{stamp}")
+            conn.backup(bak)
+            bak.close()
+            conn.close()
+    bak_dir = f"{logo_dir.rstrip('/' + os.sep)}.bak-dedupe-{stamp}"
+    gone = [f"{ecc.upper()}/{stem.upper()}.PNG" for ecc, stem in moves]
+    if any(k in choices for k in gone):
+        shutil.copy2(choices_path, f"{choices_path}.bak-{stamp}")
+        usb_package.save_choices(choices_path, {k: None for k in gone})
+    if styled_dir and os.path.isdir(styled_dir):
+        import logo_style
+        store = logo_style.Store(styled_dir)
+        meta = store.load()
+        if any(k in meta["files"] for k in gone):
+            shutil.copy2(store.meta_path, f"{store.meta_path}.bak-{stamp}")
+            for k in gone:
+                meta["files"].pop(k, None)
+            store.save(meta)
+        for ecc, stem in moves:
+            sp = os.path.join(styled_dir, ecc, f"{stem}.PNG")
+            if os.path.isfile(sp):
+                os.makedirs(os.path.join(bak_dir, "_styled", ecc), exist_ok=True)
+                os.replace(sp, os.path.join(bak_dir, "_styled", ecc, f"{stem}.PNG"))
+    for db_f, table in dbs:
+        if os.path.exists(db_f):
+            conn = sqlite3.connect(db_f)
+            with conn:
+                for (E, old), new in renames.items():
+                    conn.execute(f"UPDATE {table} SET LOGO_FILENAME=? WHERE upper(ECC)=? "
+                                 f"AND upper(LOGO_FILENAME)=?", (new, E, old))
+            conn.close()
+    for ecc, stem in moves:
+        os.makedirs(os.path.join(bak_dir, ecc), exist_ok=True)
+        os.replace(os.path.join(logo_dir, ecc, f"{stem}.PNG"), os.path.join(bak_dir, ecc, f"{stem}.PNG"))
+    report["backup"] = {"logos": bak_dir, "suffix": f".bak-{stamp}"}
+    logger.info("Logo dedupe: %s", report)
+    return report
 
 
 def startup_update(cfg, source):

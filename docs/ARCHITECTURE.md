@@ -44,9 +44,10 @@ plugins goes through one polite HTTP client (`fetcher.py`).
 | `fetcher.py` | The only way plugins reach the network: per-host rate limit, robots.txt, conditional cache in `work/http_cache`, size limits, request budget, public http(s) only (checked on every redirect). |
 | `ford_db.py` | **Device side.** `start_update()` / `run_update()` (two switches: database / logos), mapping `Station` records onto the Ford SQLite DBs, logo download + resize into `logos_sync5/`, station add/edit, CSV import/export. |
 | `build_logo_img.py`, `qnx6fs.py` | Pure-Python QNX6 image read / merge / build (see below). |
+| `logo_updates.py` | Logos that changed at the source: detection, pending candidates, per-station keep / overwrite / add-as-new (styles re-rendered or dropped, backups). |
 | `logo_style.py`, `logo_ai.py` | Logo restyling with Pillow (presets) and the optional AI redraw (user's own API key, cached). |
 | `usb_package.py` | The car package (`SyncMyMod/`, `autoinstall.sh` with backup and rollback), checks before packing, writing to a `.zip` or straight to a stick, the package status report. |
-| `compare_sets.py`, `ocr_*.py`, `verify_mount.sh` | Optional helpers: compare two input sets, read logo text (OCR) for gallery suggestions, mount-test an image with the Linux kernel driver. |
+| `compare_sets.py`, `dedupe_logos.py`, `ocr_*.py`, `verify_mount.sh` | Optional helpers: compare two input sets, merge duplicate logo files, read logo text (OCR) for gallery suggestions, mount-test an image with the Linux kernel driver. |
 
 ## Data flow (end to end)
 
@@ -62,6 +63,13 @@ plugins goes through one polite HTTP client (`fetcher.py`).
      each URL once); records cached to `output.csv`.
 4. `ford_db.sync_database()` writes the Ford DBs (`ECC, STATION_ID, RECEIVER_TYPE, FREQUENCY, LOGO_FILENAME`), using `source.classify_freq()` for FM/DAB + 6-digit frequency, plus OCR-assisted logo matching. **Only the app's own rows (`RECEIVER_TYPE` 1/2) are updated — never the Ford originals (`F`/`D`).**
 5. `ford_db.download_missing_logos()` downloads missing images (through `fetcher`), resizes to 160×120, writes `logos_sync5/{ECC}/{name}.PNG`.
+   Reuse first: a row whose file is already in `logos_sync5/` or in the loaded image is skipped; a row without a
+   logo takes the existing logo of the same station (ECC + PI); rows needing the same URL share one file named
+   `md5(url)[:8]` (no copy per frequency). `dedupe_logos.py [--apply]` merges the per-frequency copies older
+   versions made (DB rows re-pointed, backups `*.bak-<date>` and `logos_sync5.bak-dedupe-<date>/`).
+   With `update.existing_logo` = `overwrite` / `add_new`, `logo_updates.detect()` also compares the source logo of
+   stations that already have one (pixels, not bytes); changed ones wait in `paths.logo_pending` for a per-station
+   decision (UI 🔁, `/api/logo_changes`), applied by `logo_updates.apply()` (see `docs/LOGO_UPDATE_FLOW.md`).
 6. Building calls `build_logo_img`/`qnx6fs` to produce `station_logos_new.img`;
    `usb_package` packs it with the DBs for the car.
 
@@ -98,6 +106,7 @@ the constructor. See `docs/SOURCES.md`.
 - **Add a data source** → `docs/SOURCES.md` (+ `sources/example_template.py`).
 - **Add a language** → `docs/I18N.md`.
 - **Settings** → `docs/CONFIG.md`.
+- **How logo files are updated (decision chart, PL)** → `docs/LOGO_UPDATE_FLOW.md`.
 
 ## Intentionally NOT pluggable
 

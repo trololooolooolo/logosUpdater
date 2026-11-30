@@ -5,6 +5,7 @@ robots.txt honoured, a second update served from the signature/cache, cancel, us
 and the "public addresses only" check of /api/fetch_remote_logo.
 Run: python3 -m unittest tests.test_update_pipeline
 """
+import hashlib
 import http.server
 import io
 import os
@@ -96,7 +97,8 @@ class Site(http.server.BaseHTTPRequestHandler):
         if p.startswith('/logo/'):
             n = p.rsplit('/', 1)[1].split('.')[0]
             # logo 3 like radiopolska.pl thumbnails: no Content-Type at all
-            return self._send(LOGOS[n], None if n == '3' else 'image/png', etag=f'"l{n}"')
+            return self._send(LOGOS[n], None if n == '3' else 'image/png',
+                              etag=f'"l{n}-{hashlib.md5(LOGOS[n]).hexdigest()[:8]}"')   # new picture = new ETag
         if p == '/notimage':
             return self._send(b'<html>hi</html>', None)
         if p == '/redir':
@@ -192,6 +194,47 @@ class Pipeline(unittest.TestCase):
         self.assertIsNone(st2['error'], st2)
         self.assertEqual((st2['added'], st2['downloaded']), (0, 0))
         self.assertEqual(self.hits('/wykaz/bazapi') + self.hits('/logo/'), [])
+
+    def fm_logos(self):
+        c = sqlite3.connect('fm.db')
+        rows = c.execute('SELECT STATION_ID, FREQUENCY, RECEIVER_TYPE, LOGO_FILENAME FROM fm_station_logo').fetchall()
+        c.close()
+        return {(sid, fr, rt): logo for sid, fr, rt, logo in rows}
+
+    def test_one_file_per_logo_not_per_frequency(self):
+        """Beta on two frequencies and Alpha/Alpha 2 (same logo URL) share one file each."""
+        st = self.run_update()
+        self.assertIsNone(st['error'], st)
+        self.assertEqual(sorted(os.listdir('logos/E2')), sorted(
+            f'{ford_db.logo_name_for_url(self.base + f"/logo/{n}.png")}.PNG' for n in '123'))
+        fm = self.fm_logos()
+        beta = {logo for (sid, _, _), logo in fm.items() if sid == '3D02'}
+        alpha = {logo for (sid, _, _), logo in fm.items() if sid in ('3D01', '3D04')}
+        self.assertEqual((len(beta), len(alpha)), (1, 1))
+        self.assertEqual(len([s for s, _, _ in fm if s == '3D02']), 2)
+
+    def test_logo_in_image_is_reused_not_downloaded(self):
+        """A Ford row whose logo is in the loaded image keeps it (no download, no copy in logos/);
+        the station's other frequency (a new row) gets the same image file."""
+        from tests.test_logo_reuse import make_image
+        os.makedirs('work')
+        make_image(self.cfg['paths']['image'], {'E2/FORD1.PNG': png((9, 9, 9, 255)),
+                                                'E2/FORD2.PNG': png((8, 8, 8, 255))})
+        c = sqlite3.connect('fm.db')
+        c.executemany("INSERT INTO fm_station_logo VALUES ('E2', ?, 'F', ?, ?)",
+                      [('3D01', '098500', 'FORD1'), ('3D02', '088700', 'FORD2')])
+        c.commit()
+        c.close()
+        st = self.run_update()
+        self.assertIsNone(st['error'], st)
+        fm = self.fm_logos()
+        self.assertEqual(fm[('3D01', '098500', 'F')], 'FORD1')
+        self.assertEqual(fm[('3D02', '088700', 'F')], 'FORD2')
+        self.assertEqual(fm[('3D02', '101300', '1')], 'FORD2', 'same station, other frequency')
+        self.assertFalse(os.path.exists('logos/E2/FORD1.PNG') or os.path.exists('logos/E2/FORD2.PNG'),
+                         'no radiopolska copy under a Ford name')
+        self.assertEqual(self.hits('/logo/2.png'), [], 'Beta is fully covered by the image')
+        self.assertEqual(self.hits('/logo/1.png'), ['/logo/1.png'], 'still needed once for Alpha 2 (3D04)')
 
     def test_cancel_keeps_signature_unsaved(self):
         prog = ford_db.UpdateProgress()

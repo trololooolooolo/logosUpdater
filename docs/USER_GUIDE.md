@@ -290,6 +290,14 @@ data source* and offers **Choose a source…**. With a source you get two switch
 (frequencies)** and **Logo files** — and the **🔄 Update** button. Nothing is downloaded until you
 press it.
 
+**Existing logos** says what to do with a station that already has a logo when the source shows another one:
+- **add new only** (default) — does not check them at all, only fills in missing logos;
+- **changed: overwrite** / **changed: add as new** — downloads and compares those logos. After the update the
+  **🔁 Changed logos** window opens: the current and the new logo side by side and a choice per station
+  (*keep*, *overwrite* — same file name, *add as a new file*). Overwriting re-renders a 🖌 style from the new
+  picture and removes an AI style. A file other stations use cannot be overwritten. The **🔁 Changed logos (N)**
+  button brings the decisions back later. Details (Polish): [LOGO_UPDATE_FLOW.md](LOGO_UPDATE_FLOW.md).
+
 **⚙ Settings** (top right) — change the language and the station data source.
 
 ![Settings: language and station data](img/settings-en.png)

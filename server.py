@@ -28,6 +28,7 @@ import sources
 import usb_package
 import logo_style
 import logo_ai
+import logo_updates
 from PIL import Image
 from ford_db import safe_join, resize_image
 
@@ -712,6 +713,26 @@ def _style_store():
     return logo_style.Store(CFG['paths']['styled_dir'])
 
 
+def _md5_file(path):
+    with open(path, 'rb') as f:
+        return hashlib.md5(f.read()).hexdigest()
+
+
+def logo_changes():
+    """🔁 Changed logos: candidates waiting for a per-station decision (logo_updates.py)."""
+    items = []
+    names = ford_db.load_names(CFG['paths']['station_names'])
+    for it in logo_updates.list_pending(CFG):
+        it = dict(it)
+        it['names'] = [names.get(f"{it['ecc']}/{pi}") for pi in it['pis']] if any(
+            f"{it['ecc']}/{pi}" in names for pi in it['pis']) else it.get('names') or []
+        it['names'] = [n for n in it['names'] if n]
+        it['old_url'] = f"/logos/{it['ecc']}/{it['file']}.PNG?v={logo_ver()}"
+        it['new_url'] = f"/api/logo_changes/img/{it['id']}.PNG"
+        items.append(it)
+    return {'status': 'ok', 'items': items, 'mode': logo_updates.mode_of(CFG)}
+
+
 def _db_file_countries():
     """{"ECC/NAME.PNG": {"E2-3", ...}} for the logo files the FM/DAB DBs point to.
 
@@ -905,7 +926,8 @@ def style_apply(data):
             logger.warning(f"style {k}: {e}"); failed.append(k); continue
         if w and data.get('skip_warn') and k not in force:
             warned += 1; continue
-        store.write(k, png, meta, base, preset + (f'+ai:{provider}' if k in ai_keys else ''), params)
+        store.write(k, png, meta, base, preset + (f'+ai:{provider}' if k in ai_keys else ''), params,
+                    base_md5=_md5_file(src))
         ch[k] = 'styled'
     store.save(meta)
     usb_package.save_choices(path, ch)
@@ -1158,6 +1180,7 @@ class StationViewerHandler(http.server.SimpleHTTPRequestHandler):
         elif self.path == '/api/settings': self.handle_settings()
         elif self.path == '/api/usb_package': self.handle_usb_package()
         elif self.path == '/api/logo_versions': self.handle_logo_versions()
+        elif self.path == '/api/logo_changes': self.handle_logo_changes()
         elif self.path in ('/api/style_preview', '/api/style_apply', '/api/style_presets', '/api/style_ai'): self.handle_style()
         # /api/update_radiopolska: legacy alias kept for older bookmarks/scripts.
         elif self.path in ('/api/update', '/api/update_radiopolska'): self.handle_update()
@@ -1349,6 +1372,9 @@ class StationViewerHandler(http.server.SimpleHTTPRequestHandler):
             def_db, def_logos = config.update_flags(CFG)
             do_db = bool(data.get('database', def_db))
             do_logos = bool(data.get('logos', def_logos))
+            existing = data.get('existing_logo') or logo_updates.mode_of(CFG)
+            if existing not in logo_updates.MODES:
+                return self._send_json({'status': 'error', 'error': 'bad existing_logo'}, 400)
             if getattr(SOURCE, 'id', 'none') == 'none':
                 return self.send_error(400, tr('err.no_source'))
             if SET_LOCK.locked():            # a set swap / build is running: don't write into it
@@ -1357,7 +1383,7 @@ class StationViewerHandler(http.server.SimpleHTTPRequestHandler):
                 return self.send_error(400, tr('err.nothing_to_update'))
             # runs in the background: requests are deliberately spaced out (fetch.min_interval),
             # so a full update takes minutes; the UI polls /api/update_status
-            if not ford_db.start_update(CFG, SOURCE, database=do_db, logos=do_logos):
+            if not ford_db.start_update(CFG, SOURCE, database=do_db, logos=do_logos, existing=existing):
                 return self._send_json({'status': 'error', 'error': tr('err.update_running')}, 409)
             logger.info("On-demand update started (%s): database=%s logos=%s", SOURCE.id, do_db, do_logos)
             self._send_json({'status': 'started'})
@@ -1541,6 +1567,27 @@ class StationViewerHandler(http.server.SimpleHTTPRequestHandler):
         except Exception as e:
             logger.exception("handle_logo_versions"); self.send_error(500, str(e))
 
+    def handle_logo_changes(self):
+        """Apply per-station decisions. Body: `{"decisions": {"<id>": "keep"|"overwrite"|"add_new"}}`."""
+        try:
+            length = int(self.headers.get('Content-Length', 0) or 0)
+            data = json.loads(self.rfile.read(length).decode()) if length else {}
+            dec = data.get('decisions') or {}
+            if not isinstance(dec, dict) or any(v not in logo_updates.MODES for v in dec.values()) \
+                    or not all(isinstance(k, str) and len(k) < 80 for k in dec):
+                return self._send_json({'status': 'error', 'error': 'bad decisions'}, 400)
+            if ford_db.PROGRESS.snapshot().get('running'):
+                return self._send_json({'status': 'error', 'error': tr('err.update_running')}, 409)
+            if not SET_LOCK.acquire(blocking=False):
+                return self._send_json({'status': 'error', 'error': tr('err.busy')}, 409)
+            try:
+                rep = logo_updates.apply(CFG, dec)
+            finally:
+                SET_LOCK.release()
+            self._send_json(dict(rep, status='ok'))
+        except Exception as e:
+            logger.exception("handle_logo_changes"); self.send_error(500, str(e))
+
     def handle_style(self):
         """🖌 Logo style: /api/style_preview, /api/style_apply, /api/style_presets (see style_*)."""
         try:
@@ -1653,6 +1700,18 @@ class StationViewerHandler(http.server.SimpleHTTPRequestHandler):
 
         if self.path == '/api/style_info':
             return self._send_json(style_info())
+
+        if self.path == '/api/logo_changes':
+            return self._send_json(logo_changes())
+
+        m = re.fullmatch(r'/api/logo_changes/img/([0-9A-Fa-f]{2}-[A-Za-z0-9_\-]{1,40}-[0-9A-F]{6})\.PNG', self.path)
+        if m:
+            data = logo_updates.pending_png(CFG, m.group(1))
+            if data is None:
+                return self.send_error(404)
+            self.send_response(200); self.send_header('Content-type', 'image/png')
+            self.send_header('Content-Length', str(len(data))); self.send_header('Cache-Control', 'no-cache')
+            self.end_headers(); self.wfile.write(data); return
 
         if self.path == '/api/session':
             return self._send_json(session_state())
@@ -1926,7 +1985,9 @@ def _ui_config():
     return {'active_set': os.path.basename(active) if active else '', 'img_ver': IMG_VER, 'img_ver_logos': logo_ver(),
             'session': session_state(),
             'update': {'database': do_db, 'logos': do_logos,
-                       'on_startup': bool((CFG.get('update') or {}).get('on_startup', False))},
+                       'on_startup': bool((CFG.get('update') or {}).get('on_startup', False)),
+                       'existing_logo': logo_updates.mode_of(CFG),
+                       'pending': len(logo_updates.list_pending(CFG))},
             'source': {'id': getattr(SOURCE, 'id', ''), 'name': getattr(SOURCE, 'name', ''),
                        'enabled': getattr(SOURCE, 'id', 'none') != 'none'},
             # RDS country (ECC-first PI digit) -> ISO code, for the country filter

@@ -133,13 +133,15 @@ shows only that line, warnings and errors (not every HTTP request).
 
 ### `update`
 
-Nothing is fetched unless you ask for it. Three keys:
+Nothing is fetched unless you ask for it. The keys:
 
 | Key          | Default | Meaning |
 |--------------|---------|---------|
 | `on_startup` | `false` | Run an update in the background at launch. Off by default, so the app opens as a **preview** of the frequencies/logos already in your `img` + `db` set. |
 | `database`   | `true`  | **Switch 1** — pull station data from the source and write new/changed frequencies into the FM/DAB DBs. |
 | `logos`      | `true`  | **Switch 2** — download the logo files missing locally. Reuses the cached `output.csv`, so it does not re-scrape the station list (it only fetches data if that cache is missing). |
+| `existing_logo` | `keep` | A station that **already has** a logo whose picture changed at the source. `keep` = don't check (no extra downloads). `overwrite` / `add_new` = download and compare those logos too; each changed one waits in **🔁 Changed logos** for a per-station decision, pre-set to this mode: `overwrite` (new picture under the same file name; a local style is re-rendered, an AI style dropped; a file other stations share is never overwritten) or `add_new` (new file, that station's rows re-pointed, the old file and its style kept). See `docs/LOGO_UPDATE_FLOW.md`. |
+| `logo_check_days` | `7` | With `existing_logo` other than `keep`: a station logo compared with the source less than this many days ago is not downloaded again. |
 
 `database` and `logos` are independent: either can run alone. They apply to both the
 startup update and the **🔄 Update** button, whose two tickboxes are seeded from these
@@ -150,6 +152,7 @@ update:
   on_startup: false   # preview mode (default)
   database: true
   logos: true
+  existing_logo: keep # keep | overwrite | add_new
 ```
 
 Pre-refactor configs with a top-level `update_on_startup: true` still work — it is
@@ -199,6 +202,8 @@ custom locations to run against a different image or database set:
 | `inputs_dir` | Input sets: each subdir with a `station_logos.img` (+ FM/DAB DBs, optional `INFO.txt`) is listed under **📂 Input sets** and can be loaded into the working paths without a restart. |
 | `logo_choices` | JSON with the per-file version picks from **🎨 Logo versions** (`"E2/NAME.PNG": "image"\|"sync5"\|"styled"`); the build follows it, files without a pick follow the overwrite switch. |
 | `station_names` | Station names you type in **➕ Add station** / **✎** (JSON `{"E0/D312": "Radio Test"}`). The car's databases have no name column — the radio shows the RDS name — so these names are only for finding stations in this app. They take precedence over names from a data source. Back it up together with your working files. |
+| `logo_pending` | Changed source logos waiting for a decision (`index.json` + `{ECC}/{id}.PNG`), see `update.existing_logo`. |
+| `logo_sources` | JSON record of which source URL and picture each station logo was last compared with (a logo kept on purpose is not offered again until the picture changes). |
 | `styled_dir` | Logos restyled with **🖌 Logo style** (`{ECC}/{NAME}.PNG`, plus `_meta.json` with the source version, parameters and saved presets). Applying a style picks `styled` for those files. |
 | `usb_dir` | Where **💾 Prepare USB package** writes the SyncMyMod `.zip` (the 3 newest are kept). |
 

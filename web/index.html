@@ -51,7 +51,14 @@
         <fieldset class="tool-group" id="updGroup"><legend id="updLegend">Update</legend>
             <label data-i18n-title="ctrl.update_db_title"><input type="checkbox" id="updDb" onchange="saveState()"> <span data-i18n="ctrl.update_db">DB (frequencies)</span></label>
             <label data-i18n-title="ctrl.update_logos_title"><input type="checkbox" id="updLogos" onchange="saveState()"> <span data-i18n="ctrl.update_logos">Logo files</span></label>
+            <label data-i18n-title="ctrl.update_existing_title"><span data-i18n="ctrl.update_existing">Existing logos:</span>
+                <select id="updExisting" onchange="saveState()">
+                    <option value="keep" data-i18n="ctrl.existing_keep">add new only</option>
+                    <option value="overwrite" data-i18n="ctrl.existing_overwrite">changed: overwrite</option>
+                    <option value="add_new" data-i18n="ctrl.existing_add_new">changed: add as new</option>
+                </select></label>
             <button onclick="runUpdate(this)" id="updGo" data-i18n="ctrl.update_go" data-i18n-title="btn.update_source_title">Update</button>
+            <button class="secondary" id="lchBtn" hidden onclick="openLogoChanges()" data-i18n-title="lch.btn_title"></button>
             <span id="updProgress" class="small upd-progress" hidden></span>
             <button id="updStop" class="danger" hidden onclick="cancelUpdate()" data-i18n="upd.stop">Stop</button>
         </fieldset>
@@ -160,6 +167,20 @@
             <button onclick="closeVersions()" class="secondary" data-i18n="dialog.cancel">Cancel</button>
             <button onclick="saveVersions(false)" data-i18n="ver.save">Save</button>
             <button class="secondary" data-advanced onclick="saveVersions(true)" data-i18n="ver.save_build">Save and build</button>
+        </div></div></div>
+    <div id="lchModal"><div class="modal-content"><h3 style="flex:0 0 auto" data-i18n="lch.title">Changed logos</h3>
+        <div class="small ver-help" style="flex:0 0 auto" data-i18n="lch.help"></div>
+        <div class="ver-tools" style="flex:0 0 auto">
+            <input type="text" id="lchSearch" data-i18n-ph="ver.search" placeholder="Search..." onkeyup="renderLogoChanges()">
+            <button class="secondary" onclick="bulkLogoChanges('keep')" data-i18n="lch.all_keep">All shown: keep</button>
+            <button class="secondary" onclick="bulkLogoChanges('overwrite')" data-i18n="lch.all_overwrite">All shown: overwrite</button>
+            <button class="secondary" onclick="bulkLogoChanges('add_new')" data-i18n="lch.all_add_new">All shown: add as new</button>
+        </div>
+        <div id="lchGrid" class="ver-grid"></div>
+        <div style="flex:0 0 auto;margin-top:12px;display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+            <span id="lchInfo" class="small" style="flex:1 1 auto;color:#bbb"></span>
+            <button onclick="closeLogoChanges()" class="secondary" data-i18n="lch.later">Decide later</button>
+            <button onclick="applyLogoChanges()" data-i18n="lch.apply">Apply</button>
         </div></div></div>
     <div id="styleModal"><div class="modal-content"><h3 style="flex:0 0 auto" data-i18n="style.title">Logo style</h3>
         <div class="small ver-help" style="flex:0 0 auto" data-advanced data-i18n="style.help"></div>

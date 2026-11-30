@@ -67,6 +67,7 @@ function saveState() {
         nl: document.getElementById('noLogoToggle').checked,
         udb: document.getElementById('updDb').checked,
         ulg: document.getElementById('updLogos').checked,
+        uex: document.getElementById('updExisting').value,
         pf: document.getElementById('pkgFilter').value,
         so: SORT,
         lb: document.getElementById('logoBg').value, lbc: document.getElementById('logoBgColor').value,
@@ -96,6 +97,9 @@ function restoreState() {
     document.getElementById('updLegend').textContent = tr('grp.update', {source:(UI_CFG.source||{}).name||''});
     document.getElementById('updDb').checked = (s.udb===undefined) ? !!cfgU.database : !!s.udb;
     document.getElementById('updLogos').checked = (s.ulg===undefined) ? !!cfgU.logos : !!s.ulg;
+    document.getElementById('updExisting').value = s.uex || cfgU.existing_logo || 'keep';
+    if(!document.getElementById('updExisting').value) document.getElementById('updExisting').value='keep';
+    refreshLogoChgBtn(cfgU.pending||0);
     if(s.ps) { pageSize=s.ps; document.getElementById('pageSize').value=String(s.ps); }
     filterTable();
     if(s.pg && s.pg>1) { currentPage=s.pg; updatePagination(); }
@@ -300,10 +304,12 @@ async function runUpdate(btn) {
     const database = document.getElementById('updDb').checked;
     const logos = document.getElementById('updLogos').checked;
     if(!database && !logos) return toast(T['toast.nothing_to_update'],'err');
-    const what = [database ? T['ctrl.update_db'] : null, logos ? T['ctrl.update_logos'] : null].filter(Boolean).join(' + ');
+    const existing_logo = document.getElementById('updExisting').value || 'keep';
+    const what = [database ? T['ctrl.update_db'] : null, logos ? T['ctrl.update_logos'] : null,
+                  logos && existing_logo!=='keep' ? T['ctrl.existing_'+existing_logo] : null].filter(Boolean).join(' + ');
     if(!(await confirmDialog(tr('msg.update_confirm', {what:what}), T['dialog.yes_update']))) return;
     try {
-        const r = await fetch('/api/update', {method:'POST', body:JSON.stringify({database, logos})});
+        const r = await fetch('/api/update', {method:'POST', body:JSON.stringify({database, logos, existing_logo})});
         const d = await r.json().catch(()=>({}));
         if(d.status==='started') pollUpdate();
         else toast(T['err.update'] + (d.error || JSON.stringify(d)), 'err');
@@ -343,7 +349,80 @@ async function pollUpdate() {
         toast(tr('toast.update_done', {seconds:d.seconds, downloaded:d.downloaded, db_added:d.added, db_updated:d.updated})
               + (sk ? '\n' + tr('toast.update_skipped', {list:sk}) : ''), sk ? 'err' : 'ok', sk ? 12000 : undefined);
     }
+    const pend=(d.logos && d.logos.pending)||0;
+    refreshLogoChgBtn(pend);
+    if(d.logo_changes) { LCH_RELOAD=!!(d.added || d.updated || d.downloaded); openLogoChanges(); return; }   // reload after the decisions
     if(d.added || d.updated || d.downloaded) setTimeout(()=>location.reload(), 1800);
+}
+// 🔁 Changed logos: the source has another picture for a station that already shows a logo
+// (update with "Existing logos" = overwrite / add as new). Decision per station; the run's mode is pre-selected.
+let LCH=[], LCH_DEC={}, LCH_RELOAD=false;
+function refreshLogoChgBtn(n) {
+    const b=document.getElementById('lchBtn'); if(!b) return;
+    b.hidden=!n; b.textContent=tr('lch.btn', {n:n});
+}
+async function openLogoChanges() {
+    try {
+        const d = await (await fetch('/api/logo_changes')).json();
+        if(d.status!=='ok') return toast(T['err.prefix']+(d.error||JSON.stringify(d)),'err');
+        LCH=d.items; LCH_DEC={}; LCH.forEach(it=>LCH_DEC[it.id]=it.default);
+        refreshLogoChgBtn(LCH.length);
+        if(!LCH.length) return toast(T['lch.none'],'ok');
+        document.getElementById('lchModal').style.display='flex';
+        renderLogoChanges();
+    } catch(e) { toast(T['err.prefix']+e,'err'); }
+}
+function closeLogoChanges() { document.getElementById('lchModal').style.display='none'; if(LCH_RELOAD) setTimeout(()=>location.reload(), 300); }
+function _lchShown() {
+    const q=document.getElementById('lchSearch').value.toUpperCase();
+    return LCH.filter(it=>!q || `${it.ecc}/${it.pis.join(' ')} ${(it.names||[]).join(' ')} ${it.file}`.toUpperCase().includes(q));
+}
+function renderLogoChanges() {
+    const g=document.getElementById('lchGrid'); g.innerHTML='';
+    _lchShown().forEach(it=>{
+        const card=document.createElement('div'); card.className='ver-card lch-card'; card.dataset.id=it.id;
+        const h=document.createElement('div'); h.className='ver-head';
+        h.textContent=`${(it.names||[]).join(', ')||'?'} · ${it.ecc}/${it.pis.join(',')} · ${it.file}.PNG`; card.appendChild(h);
+        const notes=[];
+        if(it.shared) notes.push(tr('lch.shared', {list:it.others.join(', ')}));
+        if(it.style==='local') notes.push(T['lch.style_local']);
+        if(it.style==='ai') notes.push(T['lch.style_ai']);
+        if(it.manual_image) notes.push(T['lch.manual_image']);
+        notes.forEach(t=>{ const n=document.createElement('div'); n.className='lch-note'; n.textContent=t; card.appendChild(n); });
+        const opts=document.createElement('div'); opts.className='ver-opts';
+        [[it.old_url, T['lch.now']], [it.new_url, T['lch.new']]].forEach(([url,label])=>{
+            const o=document.createElement('div'); o.className='ver-opt';
+            const im=document.createElement('img'); im.src=url; im.loading='lazy';
+            const l=document.createElement('div'); l.className='ver-label'; l.textContent=label;
+            o.appendChild(im); o.appendChild(l); opts.appendChild(o);
+        });
+        card.appendChild(opts);
+        const sel=document.createElement('select'); sel.className='lch-pick';
+        ['keep','overwrite','add_new'].forEach(v=>{
+            const o=document.createElement('option'); o.value=v; o.textContent=T['lch.'+v];
+            if(v==='overwrite' && it.shared) o.disabled=true;
+            sel.appendChild(o);
+        });
+        sel.value=LCH_DEC[it.id]; sel.onchange=()=>{ LCH_DEC[it.id]=sel.value; _lchInfo(); };
+        card.appendChild(sel); g.appendChild(card);
+    });
+    _lchInfo();
+}
+function _lchInfo() {
+    const c=v=>Object.values(LCH_DEC).filter(x=>x===v).length;
+    document.getElementById('lchInfo').textContent=tr('lch.info', {total:LCH.length, keep:c('keep'), overwrite:c('overwrite'), add_new:c('add_new')});
+}
+function bulkLogoChanges(v) { _lchShown().forEach(it=>LCH_DEC[it.id]=(v==='overwrite' && it.shared) ? 'add_new' : v); renderLogoChanges(); }
+async function applyLogoChanges() {
+    setBusy(true);
+    try {
+        const d = await (await fetch('/api/logo_changes', {method:'POST', body:JSON.stringify({decisions:LCH_DEC})})).json();
+        setBusy(false);
+        if(d.status!=='ok') return toast(T['err.prefix']+(d.error||JSON.stringify(d)),'err');
+        document.getElementById('lchModal').style.display='none'; refreshLogoChgBtn(d.left||0);
+        toast(tr('toast.lch_done', {keep:d.keep, overwrite:d.overwrite, add_new:d.add_new, rows:d.rows, restyled:d.restyled, dropped:d.style_dropped}),'ok',12000);
+        if(d.overwrite || d.add_new || LCH_RELOAD) setTimeout(()=>location.reload(), 1800);
+    } catch(e) { setBusy(false); toast(T['err.prefix']+e,'err'); }
 }
 async function cancelUpdate() {
     document.getElementById('updStop').disabled=true;
@@ -1027,8 +1106,9 @@ document.addEventListener('mouseover', e=>{
 document.addEventListener('mousemove', e=>{ if(_tip.style.display==='block') _placeTip(e.clientX, e.clientY); });
 document.addEventListener('mouseout', e=>{ if(e.target.closest('.logo-preview')) _tip.style.display='none'; });
 document.addEventListener('DOMContentLoaded', ()=>{ applyI18n(); initAdvanced(); pollUpdate(); renderSession(UI_CFG.session); restoreState(); if(UI_CFG.session && UI_CFG.session.has_data) { refreshPkgStatus(); refreshStyleCount(); refreshChangesBadge(); }
-    // deep links (docs, bookmarks): /#load, /#changes, /#usb, /#settings
-    const open={'#load':openLoad, '#changes':openChanges, '#usb':openUsb, '#settings':openSettings}[location.hash];
+    // deep links (docs, bookmarks): /#load, /#changes, /#usb, /#settings, /#logo_changes
+    const open={'#load':openLoad, '#changes':openChanges, '#usb':openUsb, '#settings':openSettings,
+                '#logo_changes':openLogoChanges}[location.hash];
     if(open) open(); });
 // Esc closes the topmost open dialog (style above versions, etc.)
 document.addEventListener('keydown', e=>{
@@ -1037,7 +1117,7 @@ document.addEventListener('keydown', e=>{
     // (same z-index, so a later one is drawn over an earlier one)
     const open=[['confirmModal',()=>document.getElementById('confirmNo').click()],
                 ['settingsModal',closeSettings],['changesModal',closeChanges],['loadModal',closeLoad],['usbModal',closeUsb],
-                ['styleModal',closeStyle],['versionsModal',closeVersions],['inputsModal',closeInputs],
+                ['styleModal',closeStyle],['lchModal',closeLogoChanges],['versionsModal',closeVersions],['inputsModal',closeInputs],
                 ['galleryModal',closeGallery],['editorModal',closeEditor],['importModal',closeImport],['stationModal',closeStation]]
         .find(([id])=>{ const m=document.getElementById(id); return m && m.style.display==='flex'; });
     if(open) { e.preventDefault(); open[1](); }

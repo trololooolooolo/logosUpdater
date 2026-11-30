@@ -43,6 +43,11 @@ DEFAULTS = {
         'on_startup': False,     # off by default: launch straight into preview of the current img/db set
         'database': True,        # switch 1: refresh the DBs with new/changed frequencies
         'logos': True,           # switch 2: download missing logo files
+        # a station that already has a logo whose picture changed at the source:
+        # keep (default: don't even check) | overwrite (same file name) | add_new (new file, rows re-pointed);
+        # changed logos wait for a per-station decision in the UI (logo_updates.py)
+        'existing_logo': 'keep',
+        'logo_check_days': 7,    # a station logo compared with the source is not downloaded again for that long
     },
     'data_source': 'none',       # active source plugin: none | radiopolska (Poland) | csv_file | ...
     'paths': {
@@ -58,6 +63,8 @@ DEFAULTS = {
         'usb_dir': 'usb_package',    # zipped SyncMyMod USB packages ("Prepare USB package")
         'logo_choices': 'logo_choices.json',  # per-file image/logos_sync5/styled version picks (UI "Logo versions")
         'styled_dir': 'logos_styled',         # logos restyled in the UI ("Logo style"), a third version per file
+        'logo_pending': 'work/logo_pending',      # changed source logos waiting for a per-station decision
+        'logo_sources': 'work/logo_sources.json', # which source URL/picture each station logo was checked against
         'station_names': 'station_names.json',  # display names typed in the editor ({"E0/D312": "Name"}); never written to the DBs
     },
     'ai': {                      # "🖌 Logo style" AI redraw for logos the local filters can't handle (logo_ai.py)
@@ -739,7 +746,7 @@ if __name__ == '__main__':
     assert cfg4['language'] == 'en', "None override must be ignored"
 
     # Update switches: preview by default, both sub-switches on.
-    assert cfg4['update'] == {'on_startup': False, 'database': True, 'logos': True}
+    assert cfg4['update'] == {'on_startup': False, 'database': True, 'logos': True, 'existing_logo': 'keep', 'logo_check_days': 7}
     assert update_flags(cfg4) == (True, True)
 
     # A partial update block only overrides the named switch.

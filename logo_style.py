@@ -456,13 +456,15 @@ class Store:
     def exists(self, key):
         return os.path.isfile(self.path(key))
 
-    def write(self, key, png, meta, base, preset, params):
+    def write(self, key, png, meta, base, preset, params, base_md5=None):
         p = self.path(key)
         os.makedirs(os.path.dirname(p), exist_ok=True)
         import config
         config.atomic_write(p, png)
         meta['files'][key.upper()] = {'base': base, 'preset': preset, 'params': normalize(params),
                                       'time': time.strftime('%Y-%m-%d %H:%M:%S')}
+        if base_md5:      # md5 of the base file the style was made from (a changed base = stale style)
+            meta['files'][key.upper()]['base_md5'] = base_md5
 
     def presets(self):
         out = {k: normalize(v) for k, v in PRESETS.items()}

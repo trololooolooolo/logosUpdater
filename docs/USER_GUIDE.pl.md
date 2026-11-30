@@ -292,6 +292,14 @@ Tylko dla krajów, dla których jest [źródło danych](GLOSSARY.md#pl-data-sour
 **Baza (częstotliwości)** i **Pliki logo** — oraz przycisk **🔄 Aktualizuj**. Nic nie jest
 pobierane, dopóki go nie naciśniesz.
 
+Lista **Istniejące logo** mówi, co zrobić ze stacją, która już ma logo, gdy źródło pokazuje inne:
+- **dodaj tylko nowe** (domyślnie) — nie sprawdza ich wcale, dociąga tylko brakujące;
+- **zmienione: nadpisz** / **zmienione: dodaj jako nowe** — pobiera i porównuje te logo. Po aktualizacji
+  otwiera się okno **🔁 Zmienione logo**: obecne i nowe logo obok siebie oraz wybór dla każdej stacji
+  (*zostaw*, *nadpisz* — ta sama nazwa pliku, *dodaj jako nowy plik*). Styl 🖌 przy nadpisaniu jest
+  przeliczany z nowego obrazka, styl AI usuwany. Pliku używanego przez inne stacje nie da się nadpisać.
+  Przycisk **🔁 Zmienione logo (N)** wraca do decyzji później. Szczegóły: [LOGO_UPDATE_FLOW.md](LOGO_UPDATE_FLOW.md).
+
 **⚙ Ustawienia** (w prawym górnym rogu) — zmiana języka i źródła danych o stacjach.
 
 ![Ustawienia: język i dane o stacjach](img/settings-pl.png)
