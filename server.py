@@ -382,7 +382,9 @@ def build_image(overwrite):
     # 4) auto-weryfikacja: odczyt z powrotem
     with QNX6Reader(out) as r2:
         files = sum(1 for _, _, k in r2.walk() if k == 'file')
-        ok = r2.checksum_ok
+        ok = r2.checksum_ok and r2.sb1_ok and r2.sb2_ok
+    if not ok:
+        raise RuntimeError(f"Built QNX6 image failed self-check (sb1_ok={r2.sb1_ok}, sb2_ok={r2.sb2_ok})")
     resp = {'status': 'ok', 'extracted': n, 'added': added, 'updated': updated,
             'skipped': skipped, 'image': os.path.basename(out), 'files': files,
             'size': info['size'], 'used_blocks': info['used_blocks'],

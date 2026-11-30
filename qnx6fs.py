@@ -137,6 +137,41 @@ PTR_NONE = 0xFFFFFFFF              # "no block" in a pointer slot
 _ICACHE_BLOCKS = 32                # inode-table blocks kept in memory (the table is read lazily)
 
 
+def _sb_valid(s):
+    return (len(s) == 512 and struct.unpack_from('<I', s, 0)[0] == MAGIC and
+            struct.unpack_from('<I', s, 4)[0] == crc32_be(s[8:512]))
+
+
+def _sb2_candidates(file_size, sb1=None):
+    """Candidate byte offsets for Superblock #2, in priority order.
+
+    QNX6 aligns Superblock #2 to SUPERBLOCK_AREA (0x1000):
+    - 0x3000 + num_blocks * blocksize (used by Linux fs/qnx6 and mkqnx6fs)
+    - (file_size // 0x1000 - 1) * 0x1000 (last full 0x1000-aligned area)
+    For 0x1000-aligned images these match file_size - 0x1000; for non-aligned
+    images (e.g. 160,000,000 B = 0x9896800, bs=1024), 0x3000 + nb*bs ==
+    (file_size & ~0xFFF) - 0x1000 == 0x9895000, whereas file_size - 0x1000 is
+    0x9895800 (2048 B off).
+    """
+    out = []
+    min_off = BOOTBLOCK_SIZE + SUPERBLOCK_AREA
+    max_off = file_size - 512
+    if sb1 and _sb_valid(sb1):
+        bs = struct.unpack_from('<I', sb1, 0x30)[0]
+        nb = struct.unpack_from('<I', sb1, 0x3c)[0]
+        if bs in VALID_BLOCKSIZES and nb > 0:
+            off = BOOTBLOCK_SIZE + SUPERBLOCK_AREA + nb * bs
+            if min_off <= off <= max_off:
+                out.append(off)
+    aligned = (file_size // SUPERBLOCK_AREA - 1) * SUPERBLOCK_AREA
+    if min_off <= aligned <= max_off and aligned not in out:
+        out.append(aligned)
+    raw_end = file_size - SUPERBLOCK_AREA
+    if min_off <= raw_end <= max_off and raw_end not in out:
+        out.append(raw_end)
+    return out
+
+
 class QNX6Reader:
     """Reads a QNX6 image. Every structure is checked against the superblock geometry before it is
     used, so a truncated or crafted image raises QNX6Error instead of returning short data, looping or
@@ -167,25 +202,26 @@ class QNX6Reader:
         self.close()
 
     def _read_superblock(self):
-        # QNX6 jest power-safe: dwa superbloki (0x2000 i koniec-0x1000), aktywny = wyższy serial (tak montuje
-        # fs-qnx6). Po zapisie przez system auta nowy stan bywa TYLKO w SB2.
+        # QNX6 is power-safe: two superblocks (at 0x2000 and at the aligned end / 0x3000+nb*bs),
+        # active = higher serial (as mounted by fs-qnx6).
         if self.file_size < BOOTBLOCK_SIZE + SUPERBLOCK_AREA:
             raise QNX6Error(f"{self.path}: {self.file_size} bytes is too small for a QNX6 image")
         self.f.seek(BOOTBLOCK_SIZE)
         sb = self.f.read(512)
+        self.sb1_ok = _sb_valid(sb)
+        self.sb2_ok = False
+        self.sb2_offset = None
 
-        def valid(s):
-            return (len(s) == 512 and struct.unpack_from('<I', s, 0)[0] == MAGIC and
-                    struct.unpack_from('<I', s, 4)[0] == crc32_be(s[8:512]))
-
-        end = self.file_size
-        if end > BOOTBLOCK_SIZE + 2 * SUPERBLOCK_AREA:
-            self.f.seek(end - SUPERBLOCK_AREA)
+        for off in _sb2_candidates(self.file_size, sb):
+            self.f.seek(off)
             sb2 = self.f.read(512)
-            # the copy with the higher serial is the active one; a damaged SB1 falls back to a good SB2
-            if valid(sb2) and (not valid(sb) or
-                               struct.unpack_from('<Q', sb2, 8)[0] > struct.unpack_from('<Q', sb, 8)[0]):
-                sb = sb2
+            if _sb_valid(sb2):
+                self.sb2_ok = True
+                self.sb2_offset = off
+                # the copy with the higher serial is the active one; a damaged SB1 falls back to a good SB2
+                if not self.sb1_ok or struct.unpack_from('<Q', sb2, 8)[0] > struct.unpack_from('<Q', sb, 8)[0]:
+                    sb = sb2
+                break
         magic = struct.unpack_from('<I', sb, 0)[0]
         if magic != MAGIC:
             raise QNX6Error(f"bad magic {magic:#x}, expected {MAGIC:#x}: not a QNX6 image")
@@ -495,10 +531,21 @@ class QNX6Writer:
         self.file_srcblocks = {}       # ino -> (start_block, nblocks, src_path, size)
 
     def _load_template(self, template_img):
+        tmpl_size = os.path.getsize(template_img)
         with open(template_img, 'rb') as t:
-            self.bootblock = t.read(BOOTBLOCK_SIZE)
+            self.bootblock = bytearray(t.read(BOOTBLOCK_SIZE))
             t.seek(BOOTBLOCK_SIZE)
             sb = t.read(512)
+            sb1_ok = _sb_valid(sb)
+            tmpl_sb2_off = None
+            for off in _sb2_candidates(tmpl_size, sb):
+                t.seek(off)
+                sb2 = t.read(512)
+                if _sb_valid(sb2):
+                    tmpl_sb2_off = off
+                    if not sb1_ok or struct.unpack_from('<Q', sb2, 8)[0] > struct.unpack_from('<Q', sb, 8)[0]:
+                        sb = sb2
+                    break
         # blocksize bierzemy Z SZABLONU (obrazy bywają 1024 lub 4096!)
         self.blocksize = struct.unpack_from('<I', sb, 0x30)[0]
         self.inodes_per_block = self.blocksize // INODE_SIZE
@@ -511,21 +558,40 @@ class QNX6Writer:
         self.allocgroup = self._force_allocgroup if self._force_allocgroup is not None else tmpl_ag
         self.template_num_blocks = struct.unpack_from('<I', sb, 0x3c)[0]
         # rozmiar obrazu: zadany albo = rozmiar pliku szablonu (round-trip)
-        self.image_size = self._req_image_size if self._req_image_size is not None \
-            else os.path.getsize(template_img)
+        self.image_size = self._req_image_size if self._req_image_size is not None else tmpl_size
+        # QNX6 aligns Superblock #2 to SUPERBLOCK_AREA (0x1000): the last full 0x1000-aligned area
+        # ((image_size // 0x1000 - 1) * 0x1000). For 0x1000-aligned images this equals image_size - 0x1000;
+        # for non-4K-aligned images (e.g. 160,000,000 B = 0x9896800, bs=1024) this is 0x9895000 ==
+        # 0x3000 + num_blocks*blocksize, whereas image_size - 0x1000 (0x9895800) left 0x9895000 zeroed.
+        aligned_sb2 = (self.image_size // SUPERBLOCK_AREA - 1) * SUPERBLOCK_AREA
+        if aligned_sb2 < BOOTBLOCK_SIZE + SUPERBLOCK_AREA:
+            raise QNX6Error(f"image_size {self.image_size} is too small for QNX6 superblocks")
         # liczba bloków: zadana, albo z szablonu (round-trip), albo dobrana do rozmiaru
         if self._req_num_blocks is not None:
             self.num_blocks = self._req_num_blocks
         elif self._req_image_size is None:
             self.num_blocks = self.template_num_blocks
         else:
-            # zostaw miejsce na BOOTBLOCK + SB1 + SB2 (po 0x1000 kazdy superblok)
-            usable = self.image_size - BOOTBLOCK_SIZE - 2 * SUPERBLOCK_AREA
+            usable = aligned_sb2 - (BOOTBLOCK_SIZE + SUPERBLOCK_AREA)
             self.num_blocks = usable // self.blocksize
-        # fs-qnx6 szuka DRUGIEGO superbloku w OSTATNIM bloku 0x1000 urzadzenia = (rozmiar - 0x1000),
-        # a NIE na 0x3000+num_blocks*bs. Dla bs=4096 obie formuly sie zbiegaja; dla bs=1024 stara
-        # dawala rozmiar-0x400 i fs-qnx6 zglaszal "Corrupted".
-        self.sb2_offset = self.image_size - SUPERBLOCK_AREA
+        data_end = BOOTBLOCK_SIZE + SUPERBLOCK_AREA + self.num_blocks * self.blocksize
+        if aligned_sb2 < data_end:
+            raise QNX6Error(
+                f"image_size {self.image_size} too small for {self.num_blocks} blocks of "
+                f"{self.blocksize} B plus superblock #2"
+            )
+        if (self._req_image_size is None and self._req_num_blocks is None
+                and tmpl_sb2_off is not None and tmpl_sb2_off >= data_end):
+            self.sb2_offset = tmpl_sb2_off
+        else:
+            self.sb2_offset = aligned_sb2
+        if (self._req_image_size is not None or self._req_num_blocks is not None) and len(self.bootblock) == BOOTBLOCK_SIZE:
+            bb_sb1 = struct.unpack_from('<I', self.bootblock, 8)[0]
+            if self.bootblock[0] == 0xEB and bb_sb1 in (2, 4, 8, 16):
+                unit = BOOTBLOCK_SIZE // bb_sb1
+                if self.sb2_offset % unit == 0:
+                    struct.pack_into('<I', self.bootblock, 12, self.sb2_offset // unit)
+        self.bootblock = bytes(self.bootblock)
         self._load_template_meta(template_img)
 
     def _load_template_meta(self, template_img):
@@ -617,7 +683,10 @@ class QNX6Writer:
         next_ino = [2]
 
         def walk(parent_obj, path):
-            entries = sorted(os.listdir(path))
+            entries = sorted(
+                os.listdir(path),
+                key=(lambda n: (n != '.boot', n)) if parent_obj.ino == ROOT_INO else None,
+            )
             for name in entries:
                 full = os.path.join(path, name)
                 isdir = os.path.isdir(full)
@@ -796,24 +865,28 @@ class QNX6Writer:
             0, 0, 0, 0, 0, 0)                 # zero2[6]
 
     def _meta_for(self, obj, is_dir):
-        """Zwraca (mode, ext_mode, status, ftime, mtime, atime, ctime) dla obiektu —
-        z szablonu jeśli ścieżka istniała, inaczej wg konwencji fabrycznej."""
+        """Return (mode, nlink, status, ftime, mtime, atime, ctime) for an object.
+
+        Reuses mode/status/timestamps from the template when the path existed,
+        but always computes the true link count (di_nlink at inode offset 0x22:
+        2 + direct subdirectories for directories, 1 for regular files) so adding
+        or removing ECC directories never produces an invalid link count.
+        """
+        nlink = (2 + sum(1 for cino in obj.children if self.objs[cino - 1].is_dir)) if is_dir else 1
         m = self.template_meta.get(obj.path)
         if m is not None:
-            return m
+            return (m[0], nlink, m[2], m[3], m[4], m[5], m[6])
         if is_dir:
-            return (DIR_MODE, DIR_EXT_MODE, DIR_STATUS, None, self.build_time, None, None)
-        # Zachowaj bit wykonywalny ze zrodla (binaria/skrypty modow, np. FMods
-        # instutility, usb_installer.sh, launch_fmodslauncher.sh musza byc +x,
-        # bo startup_gf.sh uruchamia je bezposrednio). ext_mode/status zostaja
-        # fabryczne (wymaga ich Ford fs-qnx6). Pliki bez +x -> stock 0o100664.
+            status = 1 if obj.ino == ROOT_INO else DIR_STATUS
+            return (DIR_MODE, nlink, status, None, self.build_time, None, None)
+        # Keep the executable bit from the source file; non-executable files get stock 0o100664.
         mode = FILE_MODE
         try:
             if obj.src and (os.stat(obj.src).st_mode & 0o111):
                 mode |= 0o111
         except OSError:
             pass
-        return (mode, FILE_EXT_MODE, FILE_STATUS, None, obj.mtime, None, None)
+        return (mode, nlink, FILE_STATUS, None, obj.mtime, None, None)
 
     def _root_node(self, root):
         size, ptr, levels = root

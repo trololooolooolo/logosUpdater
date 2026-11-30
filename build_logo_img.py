@@ -32,6 +32,9 @@ def md5(path):
     return h.hexdigest()
 
 
+_OS_JUNK = {'.DS_STORE', 'THUMBS.DB', 'DESKTOP.INI'}
+
+
 def merge(sync_dir, target_dir, overwrite=False, choices=None, styled_dir=None):
     """Copy logos from sync_dir (and picked styled files) into the extracted image tree.
 
@@ -49,19 +52,24 @@ def merge(sync_dir, target_dir, overwrite=False, choices=None, styled_dir=None):
         print(f"[WARN] brak {sync_dir}/ — pomijam dogrywanie")
     else:
         for ecc in sorted(os.listdir(sync_dir)):
+            if ecc.startswith('.'):
+                continue
             s = os.path.join(sync_dir, ecc)
             if not os.path.isdir(s):
                 continue
             d = os.path.join(target_dir, ecc)
             os.makedirs(d, exist_ok=True)
+            existing = {f.upper(): os.path.join(d, f) for f in os.listdir(d)}
             for fn in sorted(os.listdir(s)):
+                if fn.startswith('.') or fn.upper() in _OS_JUNK:
+                    continue
                 sp = os.path.join(s, fn)
-                dp = os.path.join(d, fn)
+                dp = existing.get(fn.upper(), os.path.join(d, fn))
                 want = choices.get(f'{ecc}/{fn}'.upper())
                 if not os.path.isfile(sp) or want == 'styled':
                     continue
                 if not os.path.exists(dp):
-                    shutil.copy2(sp, dp); added += 1
+                    shutil.copy2(sp, dp); existing[fn.upper()] = dp; added += 1
                 elif (want or ('sync5' if overwrite else 'image')) == 'sync5' and md5(sp) != md5(dp):
                     shutil.copy2(sp, dp); updated += 1
                 else:
@@ -100,7 +108,8 @@ def _defaults():
 
 
 def main():
-    os.chdir(os.path.dirname(os.path.abspath(__file__)))
+    import config
+    os.chdir(config.app_dir())   # the data directory (env LOGOSUPDATER_DATA), like the app
     d = _defaults()
     ap = argparse.ArgumentParser()
     ap.add_argument('--img', default=d['image'], help='obraz źródłowy (oryginał)')
@@ -153,10 +162,13 @@ def main():
     print(f"[3] zbudowano {args.out} ({time.time()-t1:.1f}s): {info}")
 
     # 4) auto-weryfikacja: odczyt z powrotem naszym readerem
-    r2 = QNX6Reader(args.out)
-    files = sum(1 for _, _, k in r2.walk() if k == 'file')
-    r2.close()
-    print(f"[4] weryfikacja odczytu: checksum_ok={r2.checksum_ok} plików={files}")
+    with QNX6Reader(args.out) as r2:
+        files = sum(1 for _, _, k in r2.walk() if k == 'file')
+        ok = r2.checksum_ok and r2.sb1_ok and r2.sb2_ok
+    print(f"[4] weryfikacja odczytu: checksum_ok={r2.checksum_ok} sb1_ok={r2.sb1_ok} sb2_ok={r2.sb2_ok} plików={files}")
+    if not ok:
+        print("[ERR] weryfikacja zbudowanego obrazu nie powiodła się")
+        sys.exit(1)
     print(f"\n[OK] Gotowe: {args.out}")
     print(f"     Test kernelem Linux:  sudo bash verify_mount.sh {args.out} {args.work}")
     if not args.keep_work:
