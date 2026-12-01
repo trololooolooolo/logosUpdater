@@ -327,7 +327,11 @@ kliknij **Dalej: ④ Paczka USB**.
 ![Okno „④ Paczka USB”](img/usb-pl.png)
 
 Aplikacja buduje nowy obraz z logo z wczytanego obrazu plus wszystkich Twoich zmian, sprawdza go
-i pakuje razem z obiema bazami. Wybierz, gdzie zapisać:
+i pakuje razem z obiema bazami. Wczytany obraz jest zmieniany w miejscu: jego pliki zostają tam, gdzie
+były, a tylko nowe lub zmienione logo trafiają w jego wolne miejsce. (Wersje 0.9–0.11 budowały obraz
+od zera; w radiu taki obraz może pokazywać część logo jako puste. Jeśli wczytasz obraz zbudowany przez
+jedną z tych wersji, aplikacja to zgłosi: wczytaj wtedy oryginalny obraz z auta, np. kopię
+z `SyncMyMod/backup/` na pendrivie.) Wybierz, gdzie zapisać:
 
 - **Pobierz jako .zip** — pobierze się plik `usb_logos_<data>.zip`. Jest w nim jeden katalog,
   `SyncMyMod`. Połóż ten katalog na pendrivie tak, jak opisuje
@@ -521,6 +525,16 @@ Na koniec wypisuje raport: logo bez stylu (⚠) do przejrzenia, nieaktualne styl
 tylko ręcznie, bo kosztuje). `--report plik.json` zapisuje pełny raport. Gdy nic się nie zmieniło,
 paczka nie powstaje (`--force` wymusza). Inne opcje: `--no-database`, `--no-logos`, `--no-style`;
 pełna lista: `--help`. Nie uruchamiaj go, gdy aplikacja w przeglądarce edytuje te same pliki.
+
+**Kontrola przed paczką.** Każda zmiana w bazach jest sprawdzana: musi wynikać ze źródła (stacja to
+częstotliwość + kod PI), żaden wiersz nie może zniknąć, a radio musi nadal znaleźć logo każdej stacji
+dokładnie raz (radio szuka logo FM tylko po częstotliwości i PI, bez kraju, a gdy pasują dwa wiersze,
+zostawia logo *poprzedniej* stacji). Zbudowany obraz musi mieć każde logo, na które wskazują bazy. Jeśli
+coś się nie zgadza, paczka nie powstaje, a raport mówi dlaczego. Gdy logo nie mieszczą się w obrazie
+radia (ma stały rozmiar), budowa zatrzymuje się z informacją, ilu MB brakuje.
+
+**Co sprawdzić w aucie.** Obok `.zip` powstaje strona `.html` ze stacjami, których logo na ekranie radia
+się zmienia: częstotliwość, PI, nazwa, logo przed i po. Wystarczy je kolejno nastroić i odhaczyć.
 
 ## Pytania i odpowiedzi
 

@@ -124,9 +124,18 @@ class TestSync(Base):
         c.execute("INSERT INTO fm_station_logo VALUES ('E2','3201','F','098500','PL')")
         c.commit()
         c.close()
-        self.update(ListSource([Station("3201", "Other", "98.5", ecc="E3")]))
+        st = self.update(ListSource([Station("3201", "Other", "98.5", ecc="E3"),
+                                     Station("3201", "Other", "99.1", ecc="E3")]))
+        # The radio looks a logo up by frequency + PI only (no ECC) and shows nothing new when two rows
+        # match (it keeps the previous station's logo): the 98.5 row would break the Polish station too.
         self.assertEqual(self.rows("fm.db", "fm_station_logo"),
-                         [("E2", "3201", "F", "098500", "PL"), ("E3", "3201", "1", "098500", "")])
+                         [("E2", "3201", "F", "098500", "PL"), ("E3", "3201", "1", "099100", "")])
+        self.assertEqual(st["skipped"], {"same frequency + PI as a station of another country": 1})
+
+    def test_pi_with_leading_zero_is_left_out(self):
+        st = self.update(ListSource([Station("0088", "Zero", "98.5", ecc="E2")]))
+        self.assertEqual(self.rows("fm.db", "fm_station_logo"), [])
+        self.assertEqual(st["skipped"], {"the radio cannot look up this PI/frequency text": 1})
 
 
 class TestOutputCsv(Base):

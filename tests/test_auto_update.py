@@ -80,6 +80,12 @@ class AutoUpdate(unittest.TestCase):
             names = zf.namelist()
         self.assertTrue(any(n.endswith('station_logos.img') for n in names), names)
         self.assertIn('USB package ready', out)
+        # the page for the car: only the station whose screen changes (NEW1 styled; ABC unchanged, ⚠)
+        self.assertEqual(rep['checklist']['stations'], 1)
+        with open(rep['checklist']['path'], encoding='utf-8') as f:
+            page = f.read()
+        self.assertIn('101.3 MHz', page)
+        self.assertNotIn('98.5 MHz', page)
 
     def test_nothing_changed_no_package(self):
         code, rep, out = self.run_cli()

@@ -59,6 +59,19 @@ jobs:
           curl -sf http://127.0.0.1:8765/ | grep -q '<title>' || fail "index page"   # web/ + lang/ made it into the bundle
           curl -sf -o /dev/null http://127.0.0.1:8765/web/vendor/cropperjs/cropper.min.js || fail "vendored cropperjs"
           test -f config.yaml || fail "config.yaml not written next to the executable"
+      - name: Smoke test of the CLI (LogosUpdater auto on the demo set, no network)
+        shell: bash
+        timeout-minutes: 5
+        run: |
+          python tools/demo_set.py --out demo
+          mkdir -p cli/logos_styled && cp dist/LogosUpdater* cli/
+          cd cli
+          # a remembered country style, so the run styles, builds and packs something
+          echo '{"files":{},"presets":{},"profiles":{"E2-3":{"preset":"white","params":{},"exclude":[],"time":""}}}' > logos_styled/_meta.json
+          code=0
+          ./LogosUpdater* auto --load ../demo --no-database --no-logos --report r.json || code=$?
+          python -c "import json; r=json.load(open('r.json', encoding='utf-8')); print(r['result']); assert r['audit'] == [], r['audit']; assert r['style']['applied'] > 0; assert r['package']"
+          test "$code" -eq 0 && ls -l usb_package/*.zip
       - name: Rename
         shell: bash
         run: mv dist/LogosUpdater* "dist/${{ matrix.asset }}"

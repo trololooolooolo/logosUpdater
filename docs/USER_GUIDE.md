@@ -325,7 +325,11 @@ loaded. Then click **Next: ④ USB package**.
 ![The "④ USB package" window](img/usb-en.png)
 
 The app builds a new logo image from the one you loaded plus all your changes, checks it, and packs
-it with both databases. Choose where it goes:
+it with both databases. The loaded image is changed in place: its files keep their place and only new
+or changed logos are written into its free space. (Versions 0.9–0.11 rebuilt the image from scratch;
+on the radio such an image can show some station logos blank. If you loaded an image built by one of
+those versions, the app says so: load the car's original image instead, e.g. the backup in
+`SyncMyMod/backup/` on the stick.) Choose where it goes:
 
 - **Download as .zip** — a file `usb_logos_<date>.zip` is downloaded. It holds one folder,
   `SyncMyMod`. Put that folder on the stick as shown in
@@ -515,6 +519,18 @@ At the end it prints a report: logos left unstyled (⚠) to review, outdated AI 
 is manual, it costs money). `--report file.json` saves the full report. When nothing changed no package
 is made (`--force` makes one anyway). Other options: `--no-database`, `--no-logos`, `--no-style`; the
 full list: `--help`. Do not run it while the app in the browser edits the same files.
+
+**Checks before the package.** Every change the run made to the databases is checked: it must come
+from the source (a station is its frequency + PI code), no row may disappear, and the radio's own
+lookup must still find each station's logo exactly once (the radio finds an FM logo by frequency and
+PI only, without the country, and keeps showing the *previous* station's logo when two rows match).
+The built image must hold every logo the databases point to. If anything fails, no package is made
+and the report says why. If the logos no longer fit into the radio's image (its size is fixed), the
+build stops with how many MB are too much.
+
+**What to check in the car.** Next to the `.zip` there is an `.html` page with the stations whose logo
+on the radio screen changes: frequency, PI, name, the logo before and after. Tune them one by one and
+tick them off.
 
 ## FAQ
 

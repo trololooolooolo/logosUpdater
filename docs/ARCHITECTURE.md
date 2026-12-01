@@ -48,6 +48,8 @@ plugins goes through one polite HTTP client (`fetcher.py`).
 | `logo_style.py`, `logo_ai.py` | Logo restyling with Pillow (presets) and the optional AI redraw (user's own API key, cached). |
 | `usb_package.py` | The car package (`SyncMyMod/`, `autoinstall.sh` with backup and rollback), checks before packing, writing to a `.zip` or straight to a stick, the package status report. |
 | `auto_update.py` | CLI without the browser (also `LogosUpdater auto`): load → update → changed logos by `--existing-logo` → saved country styles (`server.style_profile_apply`) → build → USB zip; uses `server.configure()` and the same functions as the UI. |
+| `audit.py` | Invariants of an update (used by `auto_update.py` before it packs, and by the full-data tests): every DB change explained by the source (station = ECC + PI + frequency), no row lost, Ford rows never added, every referenced logo in the built image, and the **radio's own lookup** (`car_query`: FM `FREQUENCY='0%d'`/`'%d'` AND `STATION_ID='%X'`, no ECC; 2+ matches = the radio keeps the previous logo) gains no new unreachable / ambiguous rows. |
+| `checklist.py` | The in-car checklist page: rows whose picture on the radio changes (pixels of the loaded vs the built image). |
 | `compare_sets.py`, `dedupe_logos.py`, `ocr_*.py`, `verify_mount.sh` | Optional helpers: compare two input sets, merge duplicate logo files, read logo text (OCR) for gallery suggestions, mount-test an image with the Linux kernel driver. |
 
 ## Data flow (end to end)
@@ -120,15 +122,23 @@ hard-won; do not abstract them. What matters when you touch them:
   (the car's `fs-qnx6` looks for it there); superblock checksum = big-endian CRC-32 (poly
   0x04C11DB7, init 0, no final xor) over bytes 8..512; bitmap bit set = block used; names over
   27 bytes go through the long-file tree. The car's driver is stricter than Linux's: directory
-  inodes need the factory `ext_mode`/`status` values, so `QNX6Writer` copies inode metadata per
-  path from the loaded image (the template) and builds with block size and allocation group taken
-  from it. Never trust an image you did not build: `QNX6Reader` validates sizes, pointers and
+  inodes need the factory `ext_mode`/`status` values. **The app never rebuilds the image**: the
+  build is `QNX6Patcher`, a copy of the loaded image changed in place (new file = free inode + free
+  blocks from its bitmap + first free directory slot; changed file = same inode, new blocks; indirect
+  blocks come from the top of the free space, away from the data, as in Ford's images; the active
+  superblock keeps its serial, the other becomes its copy). On the Sync 3.4 emulator, once the radio
+  had shown a logo of more than 16 blocks whose indirect block sits right after its data (the layout
+  `QNX6Writer` and the first patcher made), every second logo after it was blank. Ford's own image and
+  the patcher with indirect blocks kept away showed all of them in the same test (why the radio does
+  this is unknown). `QNX6Writer` stays for test/demo images; `rebuilt_by_writer()`
+  flags a car image that 0.9–0.11 rebuilt (the build then warns). Never trust an image you did not build: `QNX6Reader` validates sizes, pointers and
   levels, and `extract_to` keeps files inside the target folder.
 - **Ford DBs** `fm_station_logo.db` / `dab_station_logo.db`: one table each, columns
   `ECC, STATION_ID, RECEIVER_TYPE, FREQUENCY, LOGO_FILENAME`. `RECEIVER_TYPE` `F`/`D` = Ford's
   rows, `1`/`2` = rows added by this app; `FREQUENCY` = kHz as 6 digits (`098500`), DAB `0`/`000000`;
   `LOGO_FILENAME` = upper-case name without `.PNG`. The radio looks a logo up by frequency + PI.
-- **Tests that guard this**: `tests/test_qnx6_roundtrip.py`, `tests/test_qnx6_hostile.py`,
+- **Tests that guard this**: `tests/test_qnx6_patch.py` (file system consistency after patching,
+  unchanged files keep inode + blocks), `tests/test_qnx6_roundtrip.py`, `tests/test_qnx6_hostile.py`,
   `tests/test_security_image.py`, `tests/test_car_install.py` (the car-side `autoinstall.sh`
   run in `sh` on a fake car). The final proof is a real car.
 

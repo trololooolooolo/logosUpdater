@@ -33,7 +33,7 @@ from PIL import Image
 from ford_db import safe_join, resize_image
 
 try:
-    from qnx6fs import QNX6Reader, QNX6Writer
+    from qnx6fs import QNX6Reader, QNX6Patcher, QNX6Full, rebuilt_by_writer
     from build_logo_img import merge as merge_logos
     QNX6_AVAILABLE = True
 except Exception as _e:
@@ -378,7 +378,12 @@ def build_image(overwrite):
     if os.path.exists(out):
         shutil.move(out, out + '.bak-' + time.strftime('%Y%m%d-%H%M%S'))
         config.prune_backups(out, keep=1)
-    w = QNX6Writer(work, template_img=orig); info = w.write(out)
+    try:
+        # patch a copy of the loaded image (its layout stays) instead of rebuilding it: see QNX6Patcher
+        info = QNX6Patcher(work, orig).write(out)
+    except QNX6Full as e:
+        # the image has a fixed size (the car's partition): tell the user how much is too much
+        raise ValueError(tr('err.image_full', mb=f"{max(e.missing_bytes / 1048576, 0.1):.1f}")) from e
     usb_package.mark_built(orig, out)
     # 4) auto-weryfikacja: odczyt z powrotem
     with QNX6Reader(out) as r2:
@@ -386,7 +391,12 @@ def build_image(overwrite):
         ok = r2.checksum_ok and r2.sb1_ok and r2.sb2_ok
     if not ok:
         raise RuntimeError(f"Built QNX6 image failed self-check (sb1_ok={r2.sb1_ok}, sb2_ok={r2.sb2_ok})")
+    rebuilt = rebuilt_by_writer(orig)
+    if rebuilt:
+        logger.warning("The loaded image was rebuilt by LogosUpdater 0.9-0.11: some logos may show blank "
+                       "in the car; load the car's original image (SyncMyMod/backup/) to fix that")
     resp = {'status': 'ok', 'extracted': n, 'added': added, 'updated': updated,
+            'warning': tr('warn.rebuilt_base') if rebuilt else '',
             'skipped': skipped, 'image': os.path.basename(out), 'files': files,
             'size': info['size'], 'used_blocks': info['used_blocks'],
             'free_blocks': info['free_blocks'], 'checksum_ok': ok,
@@ -1189,28 +1199,30 @@ def style_preset(data):
     return {'status': 'ok', 'presets': store.presets()}
 
 
-def set_row_logo(db_t, ecc, sid, freq, logo, any_freq_fallback=False):
+def set_row_logo(db_t, ecc, sid, freq, logo, rowid=None):
     """Point the DB row(s) of one station at `logo` (file base name); returns rows changed.
 
-    Always scoped to the station's country (ECC) — the same PI exists in several
-    countries. FM matches the frequency ('098500' or '98500'); with
-    `any_freq_fallback` an FM station whose frequency matches nothing gets the logo
-    on all its frequencies in that country. DAB matches (ECC, PI).
+    A station is ECC + PI + frequency (DAB: ECC + PI): Polish PI codes repeat in other regions
+    (PI 3002 = PR Katowice on 89.3 and Bon Ton Radio on 104.9), so the PI alone never decides.
+    With `rowid` (the table row the user clicked) exactly that row changes, if it still has this
+    ECC + PI. FM matches the frequency ('098500' or '98500'); nothing matches -> 0 rows (earlier
+    versions then changed every row of the PI, i.e. other stations too).
     """
     ecc = (ecc or '').upper()
     if not ecc or not sid:
         return 0
+    table = 'fm_station_logo' if db_t == 'FM' else 'dab_station_logo'
     conn = sqlite3.connect(DB_FM if db_t == 'FM' else DB_DAB)
     try:
         c = conn.cursor()
-        if db_t == 'FM':
+        if str(rowid or '').isdigit():
+            c.execute(f"UPDATE {table} SET LOGO_FILENAME=? WHERE rowid=? AND upper(ECC)=? AND STATION_ID=?",
+                      (logo, int(rowid), ecc, sid))
+        elif db_t == 'FM':
             f_s = str(freq or '').zfill(6)
             alt = str(int(f_s)) if f_s.isdigit() else f_s
             c.execute("UPDATE fm_station_logo SET LOGO_FILENAME=? WHERE upper(ECC)=? AND STATION_ID=? "
                       "AND (FREQUENCY=? OR FREQUENCY=?)", (logo, ecc, sid, f_s, alt))
-            if c.rowcount == 0 and any_freq_fallback:
-                c.execute("UPDATE fm_station_logo SET LOGO_FILENAME=? WHERE upper(ECC)=? AND STATION_ID=?",
-                          (logo, ecc, sid))
         else:
             c.execute("UPDATE dab_station_logo SET LOGO_FILENAME=? WHERE upper(ECC)=? AND STATION_ID=?",
                       (logo, ecc, sid))
@@ -1371,7 +1383,7 @@ class StationViewerHandler(http.server.SimpleHTTPRequestHandler):
             if not t_dir: return self.send_error(400, tr('err.bad_ecc'))
             os.makedirs(t_dir, exist_ok=True)
             with open(os.path.join(t_dir, fname), 'wb') as f: f.write(resized)
-            set_row_logo(db_t, ecc, sid, freq, fname[:-4])
+            set_row_logo(db_t, ecc, sid, freq, fname[:-4], fields.get('rowid'))
             self.send_response(200); self.send_header('Content-type','application/json'); self.end_headers()
             self.wfile.write(json.dumps({'status':'ok','new_logo':fname[:-4]}).encode())
         except Exception as e:
@@ -1392,7 +1404,7 @@ class StationViewerHandler(http.server.SimpleHTTPRequestHandler):
                 if not t_dir: continue
                 os.makedirs(t_dir, exist_ok=True)
                 if not os.path.exists(os.path.join(t_dir, src_fname)): shutil.copy2(src_p, os.path.join(t_dir, src_fname))
-                updated += set_row_logo(db_t, ecc, sid, freq, logo_base, any_freq_fallback=True)
+                updated += set_row_logo(db_t, ecc, sid, freq, logo_base, st.get('rowid'))
             self.send_response(200); self.send_header('Content-type','application/json'); self.end_headers()
             self.wfile.write(json.dumps({'status':'ok','updated':updated}).encode())
         except Exception as e:
@@ -1430,7 +1442,7 @@ class StationViewerHandler(http.server.SimpleHTTPRequestHandler):
                 dst = os.path.join(t_dir, fname_base + ".PNG")
                 if not os.path.exists(dst):
                     with open(dst, 'wb') as f: f.write(resized)
-                updated += set_row_logo(db_t, ecc, sid, freq, fname_base, any_freq_fallback=True)
+                updated += set_row_logo(db_t, ecc, sid, freq, fname_base, st.get('rowid'))
             self.send_response(200); self.send_header('Content-type','application/json'); self.end_headers()
             self.wfile.write(json.dumps({'status':'ok','new_logo':fname_base,'updated':updated}).encode())
         except Exception as e:
@@ -1654,6 +1666,9 @@ class StationViewerHandler(http.server.SimpleHTTPRequestHandler):
             length = int(self.headers.get('Content-Length', 0) or 0)
             data = json.loads(self.rfile.read(length).decode()) if length else {}
             self._send_json(build_image(bool(data.get('overwrite'))))
+        except ValueError as e:                       # the user can act on it (e.g. image full)
+            logger.error(f"Image rebuild: {e}")
+            self._send_json({'status': 'error', 'error': str(e)}, 400)
         except Exception as e:
             logger.error(f"Image rebuild error: {e}")
             self.send_error(500, str(e))

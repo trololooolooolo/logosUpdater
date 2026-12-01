@@ -7,6 +7,8 @@ function applyI18n() {
     document.querySelectorAll('[data-i18n-title]').forEach(el => { const v=T[el.dataset.i18nTitle]; if(v!==undefined) el.title=v; });
 }
 let currentPage=1, pageSize=50, allLogos=[], filteredLogos=[], gIndex=0, gBatch=50, curData=null, cropper=null;
+// the build's warning (e.g. the loaded image was rebuilt by an older version): stays until clicked
+function buildWarning(b) { if(b && b.warning) toast(b.warning, 'err', 0); }
 function toast(msg, type='info', timeout=6000) {
     const box=document.getElementById('toastBox');
     const el=document.createElement('div'); el.className='toast '+type;
@@ -188,7 +190,7 @@ document.addEventListener('change', e=>{ if(e.target.classList && e.target.class
 function openBulkGallery() {
     const checks = Array.from(document.querySelectorAll('.row-check:checked'));
     if(!checks.length) return toast(T['toast.nothing_selected'],'err');
-    const sel = checks.map(c=>({station_id:c.dataset.id,type:c.dataset.type,ecc:c.dataset.ecc,freq:c.dataset.freq}));
+    const sel = checks.map(c=>({station_id:c.dataset.id,type:c.dataset.type,ecc:c.dataset.ecc,freq:c.dataset.freq,rowid:c.dataset.rowid}));
     const withLogo = checks.find(c=>c.dataset.slu);  // source logo (if any)
     openGallery(sel[0].station_id, sel[0].type, sel[0].ecc, sel[0].freq,
                 withLogo ? withLogo.dataset.slu : '', checks[0].dataset.name || '', '', sel);
@@ -226,7 +228,7 @@ function renderGallery(reset) {
 }
 function loadMoreGallery() { renderGallery(false); }
 async function selectLogo(f) {
-    const st = curData.bulk || [{station_id:curData.id, type:curData.type, ecc:curData.ecc, freq:curData.freq}];
+    const st = curData.bulk || [{station_id:curData.id, type:curData.type, ecc:curData.ecc, freq:curData.freq, rowid:curData.rowid}];
     if(!(await confirmDialog(tr('msg.change_logo_for', {file:f, count:st.length}), T['dialog.yes_change']))) return;
     setBusy(true);
     try {
@@ -240,7 +242,7 @@ async function selectLogo(f) {
     } catch(e) { setBusy(false); toast(T['err.prefix']+e,'err'); }
 }
 async function fetchRemoteLogo() {
-    const st = curData.bulk || [{station_id:curData.id, type:curData.type, ecc:curData.ecc, freq:curData.freq}];
+    const st = curData.bulk || [{station_id:curData.id, type:curData.type, ecc:curData.ecc, freq:curData.freq, rowid:curData.rowid}];
     if(!curData.slu) return toast(T['toast.no_logo_url'],'err');
     if(!(await confirmDialog(tr('msg.set_source_logo_for', {count:st.length}), T['dialog.yes_set']))) return;
     setBusy(true);
@@ -271,7 +273,7 @@ function makeTransparent() {
 }
 function saveAndUpload() {
     cropper.getCroppedCanvas().toBlob(b=>{
-        const fd=new FormData(); fd.append('file',b,'logo.png'); fd.append('station_id',curData.id); fd.append('type',curData.type); fd.append('ecc',curData.ecc); fd.append('freq',curData.freq);
+        const fd=new FormData(); fd.append('file',b,'logo.png'); fd.append('station_id',curData.id); fd.append('type',curData.type); fd.append('ecc',curData.ecc); fd.append('freq',curData.freq); if(curData.rowid) fd.append('rowid',curData.rowid);
         const s={station_id:curData.id, type:curData.type, ecc:curData.ecc, freq:curData.freq};
         setBusy(true);
         fetch('/api/upload_logo',{method:'POST',body:fd}).then(r=>r.json()).then(d=>{
@@ -438,6 +440,7 @@ async function rebuildImage(btn) {
         setBusy(false); btn.disabled=false; btn.innerText=old;
         if(d.status==='ok') {
             toast(tr('toast.build_done', {seconds:d.seconds, added:d.added, updated:d.updated, files:d.files, mb:(d.size/1048576).toFixed(1), checksum_ok:d.checksum_ok, image:d.image}), 'ok', 12000);
+            buildWarning(d);
             refreshPkgStatus();
             window.location = '/download/' + d.image;
         } else { toast(T['err.prefix'] + JSON.stringify(d), 'err'); }
@@ -477,8 +480,9 @@ async function loadInputSet(name) {
 }
 // ---- manual station editor (add / edit rows, display names, CSV import/export) ----
 function _rowData(btn) { return btn.closest('tr').querySelector('.row-check').dataset; }
-function triggerUploadRow(b) { const d=_rowData(b); triggerUpload(d.id, d.type, d.ecc, d.freq); }
-function openGalleryRow(b) { const d=_rowData(b); openGallery(d.id, d.type, d.ecc, d.freq, d.slu, d.name, d.logo); }
+// rowid = exactly this DB row: a PI alone may be two stations (PI 3002 = PR Katowice 89.3 and Bon Ton 104.9)
+function triggerUploadRow(b) { const d=_rowData(b); triggerUpload(d.id, d.type, d.ecc, d.freq); curData.rowid=d.rowid; }
+function openGalleryRow(b) { const d=_rowData(b); openGallery(d.id, d.type, d.ecc, d.freq, d.slu, d.name, d.logo); curData.rowid=d.rowid; }
 let ST_EDIT=null;
 const _OWN = ['1','2'];
 function _countryLabel() { const c=UI_CFG.country||'', n=(UI_CFG.countries||{})[c]; return n ? `${n} (${c})` : c; }
@@ -525,7 +529,7 @@ async function saveStation(pickLogo) {
             body.confirm = true; res = await _postStation(body);
         }
         if(res.status!=='ok') {
-            const field = {bad_pi:'stPi', bad_freq:'stFreq', duplicate: body.type==='FM' ? 'stFreq' : 'stPi'}[res.code];
+            const field = {bad_pi:'stPi', car_pi:'stPi', bad_freq:'stFreq', car_duplicate:'stFreq', duplicate: body.type==='FM' ? 'stFreq' : 'stPi'}[res.code];
             if(field) g(field).classList.add('bad');
             return toast(res.message || JSON.stringify(res), 'err');
         }
@@ -743,7 +747,7 @@ async function saveVersions(build) {
             // overwrite=false: picked files follow their pick, undecided keep the image version (= current preview)
             const b = await (await fetch('/api/rebuild_image', {method:'POST', body:JSON.stringify({overwrite:false})})).json();
             if(b.status!=='ok') { setBusy(false); return toast(T['err.prefix']+(b.error||JSON.stringify(b)),'err'); }
-            toast(tr('toast.ver_built', {saved:Object.keys(ch).length, added:b.added, updated:b.updated, seconds:b.seconds, image:b.image}),'ok',10000);
+            toast(tr('toast.ver_built', {saved:Object.keys(ch).length, added:b.added, updated:b.updated, seconds:b.seconds, image:b.image}),'ok',10000); buildWarning(b);
         } else toast(tr('toast.ver_saved', {saved:Object.keys(ch).length}),'ok');
         setBusy(false); closeVersions(); refreshPkgStatus();
     } catch(e) { setBusy(false); toast(T['err.prefix']+e,'err'); }
@@ -1056,7 +1060,7 @@ async function styleApply(build) {
         if(build) {
             const b = await (await fetch('/api/rebuild_image', {method:'POST', body:JSON.stringify({overwrite:false})})).json();
             if(b.status!=='ok') { setBusy(false); return toast(T['err.prefix']+(b.error||JSON.stringify(b)),'err'); }
-            msg += '\n' + tr('toast.usb_built', {seconds:b.seconds, added:b.added, updated:b.updated});
+            msg += '\n' + tr('toast.usb_built', {seconds:b.seconds, added:b.added, updated:b.updated}); buildWarning(b);
         } else msg += '\n' + trm('toast.style_build_hint');
         setBusy(false); toast(msg,'ok',12000); closeStyle(); refreshPkgStatus(); refreshStyleCount();
         if(document.getElementById('logoBg').value==='none' && STYLE.params.mode==='white') { document.getElementById('logoBg').value='sync_black'; applyLogoBg(); saveState(); }
@@ -1150,7 +1154,7 @@ async function makeUsb(btn) {
         setBusy(false);
         if(d.status!=='ok') return toast(T['err.usb']+(d.error||JSON.stringify(d)),'err',12000);
         const img = tr(d.kind==='built' ? 'usb.kind_built' : (d.kind==='restore' ? 'usb.kind_restore' : 'usb.kind_loaded'), {image:d.image});
-        const built = d.build ? '\n'+tr('toast.usb_built', {added:d.build.added, updated:d.build.updated, seconds:d.build.seconds}) : '';
+        const built = d.build ? '\n'+tr('toast.usb_built', {added:d.build.added, updated:d.build.updated, seconds:d.build.seconds}) : ''; buildWarning(d.build);
         if(d.target) toast(tr('toast.usb_written', {path:d.target, image:img, files:d.img_files, seconds:d.seconds}) + built + (d.moved_old ? '\n'+tr('toast.usb_moved', {name:d.moved_old}) : '') + (d.kept_backup ? '\n'+T['toast.usb_kept_backup'] : '') + ((d.old_folders||[]).length ? '\n'+tr('toast.usb_old_folders', {n:d.old_folders.length, mb:d.old_folders.reduce((a,o)=>a+o.mb,0)}) : ''), 'ok', 15000);
         else { toast(tr('toast.usb_zip', {zip:d.zip, mb:d.zip_mb, image:img, files:d.img_files, seconds:d.seconds}) + built, 'ok', 15000); window.location='/download/'+d.zip; }
         refreshPkgStatus(); markStep(4);

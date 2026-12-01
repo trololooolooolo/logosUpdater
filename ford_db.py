@@ -19,6 +19,7 @@ import logging
 import os
 import re
 import sqlite3
+import audit
 from collections import Counter
 
 import threading
@@ -278,6 +279,9 @@ def refresh_station_data(cfg, source, allow_fetch=True, phase=None):
         if _fetch_error_info(e):
             raise                      # the user must see it (layout changed, robots.txt, budget)
         logger.error("Station data refresh error: %s", e)
+        # never "done, nothing changed": the update stops with the reason (the CLI makes no package)
+        from sources.base import SourceError
+        raise SourceError("err.source_failed", str(e), source=source.name, error=str(e)) from e
     return stations
 
 
@@ -424,10 +428,13 @@ def sync_database(cfg, source, web_stations):
         # Key = (ECC, PI, frequency); DAB rows have no meaningful frequency
         # ('0' for ours, '000000' for Ford's), so DAB matches on (ECC, PI) only.
         db_entries = {}
+        car_keys = set()       # what the radio's FM lookup asks for (audit.car_query): no ECC, exact text
         for e, sid, fr, logo in cur.fetchall():
             k = ((e or "").upper(), (sid or "").upper(), None if dab_table else _freq_key(fr))
             if logo or k not in db_entries:
                 db_entries[k] = logo or ""
+            if not dab_table:
+                car_keys.add((str(fr or ""), str(sid or "")))
 
         to_add, to_update = [], []
         for ecc, sid, name, is_dab, freq_db in valid:
@@ -435,6 +442,20 @@ def sync_database(cfg, source, web_stations):
                 continue
             key = (ecc, sid, None if is_dab else freq_db)
             if key not in db_entries:
+                if not is_dab:
+                    # The radio finds an FM logo by frequency + PI text only (no ECC) and shows NOTHING new
+                    # when 2 rows match (it keeps the previous station's logo); a PI with a leading zero
+                    # it never asks for ('%X'). Such a row would only hurt: leave it out, say why.
+                    q = audit.car_query(freq_db, sid)
+                    if q is None or q != (freq_db, sid):
+                        totals["skipped"]["the radio cannot look up this PI/frequency text"] = \
+                            totals["skipped"].get("the radio cannot look up this PI/frequency text", 0) + 1
+                        continue
+                    if q in car_keys:
+                        totals["skipped"]["same frequency + PI as a station of another country"] = \
+                            totals["skipped"].get("same frequency + PI as a station of another country", 0) + 1
+                        continue
+                    car_keys.add(q)
                 to_add.append((ecc, sid, ("2" if is_dab else "1"), ("0" if is_dab else freq_db), ""))
                 db_entries[key] = ""
 
@@ -478,6 +499,46 @@ def sync_database(cfg, source, web_stations):
     return totals
 
 
+def source_logo_map(source, csv_path=None):
+    """What output.csv says about each source station: ({(ECC, PI): [(is_dab, freq_db, logo URL)]},
+    {(ECC, URL): program name}). Rows without a logo URL are left out."""
+    url_map, names = {}, {}       # names: (ECC, URL) -> program name (a PI alone is not a station)
+    path = csv_path or CSV_FILE
+    if not os.path.exists(path):
+        return url_map, names
+    with open(path, "r", encoding="utf-8") as f:
+        rdr = csv.reader(f)
+        next(rdr, None)
+        for r in rdr:
+            if len(r) < 5 or not r[4].strip():
+                continue
+            st = _station_from_csv(r, source.default_ecc)
+            is_dab, freq_db = source.classify_freq(r[2])
+            url_map.setdefault((st["ecc"], r[0].strip().upper()), []).append(
+                (is_dab, freq_db, r[4].strip()))
+            names.setdefault((st["ecc"], r[4].strip()), st["program"].strip())
+    return url_map, names
+
+
+def source_stations(source, csv_path=None):
+    """Every station row of output.csv as (ECC, PI, freq_db) - freq_db None for DAB - with or
+    without a logo URL (the database update adds rows for all of them)."""
+    out = set()
+    path = csv_path or CSV_FILE
+    if not os.path.exists(path):
+        return out
+    with open(path, "r", encoding="utf-8") as f:
+        rdr = csv.reader(f)
+        next(rdr, None)
+        for r in rdr:
+            if len(r) < 3:
+                continue
+            st = _station_from_csv(r, source.default_ecc)
+            is_dab, freq_db = source.classify_freq(r[2])
+            out.add((st["ecc"], r[0].strip().upper(), None if is_dab else freq_db))
+    return out
+
+
 def download_missing_logos(cfg, source, progress_every=50, phase=None, existing=None):
     """Download MISSING logo images (urls already in output.csv) -> logos_sync5/.
 
@@ -495,18 +556,7 @@ def download_missing_logos(cfg, source, progress_every=50, phase=None, existing=
     if not os.path.exists(CSV_FILE):
         logger.info("No output.csv — skipping logo download.")
         return {"downloaded": 0, "updated": 0}
-    url_map, names = {}, {}       # names: (ECC, URL) -> program name (a PI alone is not a station)
-    with open(CSV_FILE, "r", encoding="utf-8") as f:
-        rdr = csv.reader(f)
-        next(rdr, None)
-        for r in rdr:
-            if len(r) < 5 or not r[4].strip():
-                continue
-            st = _station_from_csv(r, source.default_ecc)
-            is_dab, freq_db = source.classify_freq(r[2])
-            url_map.setdefault((st["ecc"], r[0].strip().upper()), []).append(
-                (is_dab, freq_db, r[4].strip()))
-            names.setdefault((st["ecc"], r[4].strip()), st["program"].strip())
+    url_map, names = source_logo_map(source)
     if not url_map:
         logger.info("output.csv has no logo URLs — refresh data first.")
         return {"downloaded": 0, "updated": 0}
@@ -881,6 +931,25 @@ def _find(cur, table, typ, ecc, sid, freq_db, exclude_rowid=None):
     return cur.execute(sql, args).fetchone()
 
 
+def _car_check(cur, table, typ, sid, freq_db, exclude_rowid=None):
+    """FM: the radio finds a logo by frequency + PI text only (audit.car_query): a PI with a leading
+    zero is never asked for, and a second row with the same texts (any country) leaves BOTH stations
+    without a new logo. Raises EditError car_pi / car_duplicate."""
+    if typ != "FM":
+        return
+    q = audit.car_query(freq_db, sid)
+    if q is None or q != (freq_db, sid):
+        raise EditError("car_pi")
+    sql = f"SELECT rowid, ECC FROM {table} WHERE FREQUENCY=? AND STATION_ID=?"
+    args = list(q)
+    if exclude_rowid is not None:
+        sql += " AND rowid<>?"
+        args.append(exclude_rowid)
+    hit = cur.execute(sql, args).fetchone()
+    if hit:
+        raise EditError("car_duplicate", rowid=hit[0], ecc=hit[1])
+
+
 def add_station(cfg, typ, ecc, sid, freq_mhz=None, logo=""):
     """Insert an app-owned row; returns its rowid. Raises EditError."""
     ecc, sid = (ecc or "").strip().upper(), (sid or "").strip().upper()
@@ -895,6 +964,7 @@ def add_station(cfg, typ, ecc, sid, freq_mhz=None, logo=""):
         dup = _find(cur, table, typ, ecc, sid, freq_db)
         if dup:
             raise EditError("duplicate", rowid=dup[0])
+        _car_check(cur, table, typ, sid, freq_db)
         cur.execute(f"INSERT INTO {table} (ECC, STATION_ID, RECEIVER_TYPE, FREQUENCY, LOGO_FILENAME) "
                     f"VALUES (?,?,?,?,?)", (ecc, sid, OWN_TYPES[typ], freq_db or "0", logo or ""))
         conn.commit()
@@ -923,6 +993,7 @@ def update_station(cfg, typ, rowid, sid=None, freq_mhz=None):
         dup = _find(cur, table, typ, ecc, sid, freq_db, exclude_rowid=rowid)
         if dup:
             raise EditError("duplicate", rowid=dup[0])
+        _car_check(cur, table, typ, sid, freq_db, exclude_rowid=rowid)
         cur.execute(f"UPDATE {table} SET STATION_ID=?, FREQUENCY=? WHERE rowid=?",
                     (sid, freq_db or "0", rowid))
         conn.commit()
@@ -1024,7 +1095,7 @@ def import_rows(cfg, text, names_path, dry_run=True, token=None):
     if missing:
         raise EditError("csv_columns", missing=",".join(missing))
     get = lambda row, c: (row.get(cols[c]) or "").strip() if c in cols else ""  # noqa: E731
-    names_now, name_updates, seen = load_names(names_path), {}, set()
+    names_now, name_updates, seen, car_new = load_names(names_path), {}, set(), set()
     conns = {}
     try:
         for typ in ("FM", "DAB"):
@@ -1062,6 +1133,15 @@ def import_rows(cfg, text, names_path, dry_run=True, token=None):
                 + (" AND (FREQUENCY=? OR FREQUENCY=?)" if typ == "FM" else ""),
                 [ecc, sid] + ([freq_db, str(int(freq_db))] if typ == "FM" else [])).fetchone()
             item = {"line": line, "type": typ, "ecc": ecc, "pi": sid, "frequency": _mhz(freq_db), "logo": logo}
+            if not hit and typ == "FM":
+                # what the radio asks for (frequency + PI text, no ECC): never a second row with the same
+                q = audit.car_query(freq_db, sid)
+                if q is None or q != (freq_db, sid):
+                    plan["rejected"].append({"line": line, "reason": "car_pi"}); continue
+                if q in car_new or conn.execute(f"SELECT 1 FROM {table} WHERE FREQUENCY=? AND STATION_ID=?",
+                                                q).fetchone():
+                    plan["rejected"].append({"line": line, "reason": "car_duplicate"}); continue
+                car_new.add(q)
             if not hit:
                 plan["add"].append(item)
             elif hit[1] not in OWN_TYPES.values():

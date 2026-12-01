@@ -88,7 +88,8 @@ def main(argv=None):
 
 def _run(args, cfg, config):
     report = {'started': time.strftime('%Y-%m-%d %H:%M:%S'), 'loaded': None, 'update': None,
-              'logo_changes': None, 'style': None, 'build': None, 'package': None, 'result': None}
+              'logo_changes': None, 'style': None, 'audit': None, 'build': None, 'package': None,
+              'checklist': None, 'result': None}
 
     def done(code, result):
         report['result'] = result
@@ -120,6 +121,8 @@ def _run(args, cfg, config):
     missing = [p for p in (server.IMG_ORIG, server.DB_FM, server.DB_DAB) if not os.path.exists(p)]
     if missing:
         return done(2, f"Nothing loaded (missing: {', '.join(missing)}). Use --load DIR or --usb.")
+    import audit
+    before = audit.snapshot(cfg)              # what this run starts from (checked at the end)
 
     # 2. update from the source
     do_db, do_logos = not args.no_database, not args.no_logos
@@ -186,7 +189,17 @@ def _run(args, cfg, config):
                 print(f"   🤖 {label(k)}: AI style made from an older picture; run 🤖 again in 🖌 (paid), "
                       f"remove the style or pick a version in 🎨 (advanced mode)")
             for k in rep['failed']:
-                print(f"   ✗ {k} — could not be styled")
+                print(f"   ✗ {k} — could not be styled (no logo file, or the picture cannot be read)")
+
+    # checks: every DB change must come from the source (a station = ECC + PI + frequency)
+    after = audit.snapshot(cfg)
+    probs = audit.check_rows(before, after, ford_db.source_stations(source)) + audit.check_car(before, after)
+    report['audit'] = probs
+    if probs:
+        for line in audit.summary(probs):
+            print(f"   ✗ {line}")
+        return done(1, f"Check failed: {len(probs)} DB change(s) the source does not explain — no image, "
+                       f"no package. The working DBs have backups (*.bak-<date>); please report this.")
 
     # 5. build + package (only when the car would get something new)
     ch = server.changes_summary(limit=0)
@@ -198,15 +211,37 @@ def _run(args, cfg, config):
         report['build'] = b
         print(f"   {b['image']}: added {b['added']}, replaced {b['updated']}, {b['files']} files, "
               f"{b['free_blocks']} free blocks, {b['seconds']} s")
+        if b.get('warning'):
+            print(f"   ⚠ {b['warning']}")
+        gaps = audit.check_image(before, after, usb_package.image_index(server.IMG_ORIG),
+                                 usb_package.image_index(server.IMG_OUT))
+        report['audit'] = gaps
+        if gaps:
+            for line in audit.summary(gaps):
+                print(f"   ✗ {line}")
+            return done(1, f"Check failed: the built image lacks {len(gaps)} logo(s) the DBs point to "
+                           f"(the car would show none) — no package.")
         info = config.loaded_info(cfg)
         label = info.get('label') or os.path.basename(info.get('path') or '') or 'auto_update'
         kind, img = usb_package.pick_image(cfg, 'built')
         pk = usb_package.build_package(img, server.DB_FM, server.DB_DAB, cfg['paths']['usb_dir'],
                                        source=label, image_note='built')
         report['package'] = pk
+        # what to look at in the car: stations whose logo on the screen changes
+        import checklist
+        items = checklist.build(before, after, server.IMG_ORIG, img, checklist.station_names(source))
+        html_p = os.path.splitext(pk['zip_path'])[0] + '.html'
+        checklist.write_html(items, html_p)
+        report['checklist'] = {'path': os.path.abspath(html_p), 'stations': len(items)}
+        usb_dir = cfg['paths']['usb_dir']
+        for f in os.listdir(usb_dir):          # pages of zips that were pruned (only the newest zips stay)
+            if f.startswith('usb_logos_') and f.endswith('.html') and not os.path.exists(
+                    os.path.join(usb_dir, f[:-5] + '.zip')):
+                os.remove(os.path.join(usb_dir, f))
     except Exception as e:  # noqa: BLE001
         logging.getLogger(__name__).exception('build/package')
         return done(1, f"Build / package failed: {e}")
+    print(f"   In the car, check {len(items)} station(s) whose logo changes: {report['checklist']['path']}")
     return done(0, f"USB package ready: {os.path.abspath(pk['zip_path'])} ({pk.get('zip_mb')} MB).\n"
                    f"Copy it to the stick as the user guide says (\"Copy the .zip to the stick\").")
 

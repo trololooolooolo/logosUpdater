@@ -216,6 +216,34 @@ class Workflow(unittest.TestCase):
         self.assertEqual(self.req('/api/style_profile', {'action': 'delete', 'country': 'E2-3'})[1]['deleted'], True)
         self.assertEqual(self.req('/api/style_profile', {})[1]['profiles'], [])
 
+    def test_gallery_logo_goes_to_exactly_one_station(self):
+        """“Set this logo” / gallery: one PI may be two stations; never every row of the PI."""
+        self.req('/api/load_upload', *self.files())
+        c = sqlite3.connect(server.DB_FM)
+        c.execute("INSERT INTO fm_station_logo VALUES ('E2','3002','1','104900','OTHER')")
+        bonton = c.execute("SELECT rowid FROM fm_station_logo WHERE FREQUENCY='104900'").fetchone()[0]
+        c.commit(); c.close()
+
+        def logos():
+            c = sqlite3.connect(server.DB_FM)
+            out = dict(c.execute("SELECT FREQUENCY, LOGO_FILENAME FROM fm_station_logo WHERE STATION_ID='3002'"))
+            c.close()
+            return out
+        st = {'station_id': '3002', 'type': 'FM', 'ecc': 'E2'}
+        # the row the user clicked (rowid)
+        code, d = self.req('/api/copy_logo', {'filename': 'ABC.PNG', 'stations': [dict(st, freq='104900', rowid=str(bonton))]})
+        self.assertEqual((code, d['updated']), (200, 1), d)
+        self.assertEqual(logos(), {'101300': 'ABC', '104900': 'ABC'})
+        # no rowid, frequency of no row: nothing changes (0.11.0 and older changed every row of PI 3002)
+        c = sqlite3.connect(server.DB_FM)
+        c.execute("UPDATE fm_station_logo SET LOGO_FILENAME='OTHER' WHERE FREQUENCY='104900'"); c.commit(); c.close()
+        code, d = self.req('/api/copy_logo', {'filename': 'ABC.PNG', 'stations': [dict(st, freq='095000')]})
+        self.assertEqual(d['updated'], 0)
+        self.assertEqual(logos(), {'101300': 'ABC', '104900': 'OTHER'})
+        # a stale rowid of another station is refused (ECC + PI must still match)
+        code, d = self.req('/api/copy_logo', {'filename': 'ABC.PNG', 'stations': [dict(st, station_id='3001', freq='104900', rowid=str(bonton))]})
+        self.assertEqual(d['updated'], 0)
+
     def test_nothing_loaded(self):
         code, s = self.req('/api/session')
         self.assertEqual((code, s['has_data'], s['step']), (200, False, 1))

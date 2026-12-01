@@ -352,6 +352,7 @@ def apply(cfg, decisions):
     stamp = time.strftime("%Y%m%d-%H%M%S")
     bak_dir = f"{logo_dir.rstrip('/' + os.sep)}.bak-update-{stamp}"
     rep = {"keep": 0, "overwrite": 0, "add_new": 0, "restyled": 0, "style_dropped": 0,
+           "files": [],          # [{"decision", "file", "new_file", "rows", "url"}] what changed, per candidate
            "rows": 0, "skipped": [], "backup": None}
     ch_changes, repoint, backed = {}, [], {"db": False, "choices": False, "meta": False}
     now = time.time()
@@ -410,6 +411,7 @@ def apply(cfg, decisions):
                     rep["style_dropped"] += 1
                 ch_changes[key] = "sync5" if in_img else None
             recs[rid] = {"url": url, "md5": h, "state": "applied", "time": now}
+            rep["files"].append({"decision": "overwrite", "file": key, "new_file": key, "rows": sorted(rows), "url": url})
         else:                                                # add_new
             new, write = _new_name(ecc, url, h, logo_dir, img_index)
             d = os.path.join(logo_dir, ecc)
@@ -428,6 +430,8 @@ def apply(cfg, decisions):
             repoint += [(new, ecc, row, name) for row in sorted(rows)]
             recs[f"{ecc}/{new.upper()}|{url}"] = {"url": url, "md5": h, "state": "same", "time": now}
             recs[rid] = {"url": url, "md5": h, "state": "applied", "time": now}
+            rep["files"].append({"decision": "add_new", "file": key, "new_file": new_key, "rows": sorted(rows),
+                                 "url": url})
         rep[dec] += 1
         pend.drop(items, iid)
 
@@ -456,7 +460,7 @@ def apply(cfg, decisions):
     pend.save(items)
     _save_json(rec_path, recs)
     rep["left"] = len(items)
-    logger.info("Logo changes applied: %s", {k: v for k, v in rep.items() if k != "skipped"})
+    logger.info("Logo changes applied: %s", {k: v for k, v in rep.items() if k not in ("skipped", "files")})
     return rep
 
 

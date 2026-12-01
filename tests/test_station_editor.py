@@ -65,6 +65,25 @@ class TestAddEdit(Base):
             ford_db.add_station(self.cfg, "DAB", "E0", "D3A0")
         self.assertEqual(e.exception.code, "duplicate")
 
+    def test_radio_lookup_rules(self):
+        """The radio finds an FM logo by frequency + PI text only (no country); see audit.car_query."""
+        with self.assertRaises(EditError) as e:                            # Ford's D312 98.5 is in E0
+            ford_db.add_station(self.cfg, "FM", "E1", "D312", "98.5")
+        self.assertEqual(e.exception.code, "car_duplicate")
+        with self.assertRaises(EditError) as e:
+            ford_db.add_station(self.cfg, "FM", "E0", "0312", "98.7")
+        self.assertEqual(e.exception.code, "car_pi")
+        rid = ford_db.add_station(self.cfg, "FM", "E1", "D312", "98.6")    # another frequency: fine
+        with self.assertRaises(EditError) as e:
+            ford_db.update_station(self.cfg, "FM", rid, freq_mhz="98.5")
+        self.assertEqual(e.exception.code, "car_duplicate")
+        ford_db.update_station(self.cfg, "FM", rid, freq_mhz="98.6")       # itself is not a duplicate
+        plan = ford_db.import_rows(self.cfg, "type,ecc,pi,frequency\nFM,E1,D312,98.5\nFM,E2,0312,99.0\n"
+                                   "FM,E2,D399,99.1\nFM,E3,D399,99.1\n", self.names)
+        self.assertEqual([(r["line"], r["reason"]) for r in plan["rejected"]],
+                         [(2, "car_duplicate"), (3, "car_pi"), (5, "car_duplicate")])
+        self.assertEqual([a["ecc"] for a in plan["add"]], ["E2"])
+
     def test_invalid_refused(self):
         for args, code in [(("FM", "E0", "D312", "120.0"), "bad_freq"), (("FM", "E0", "XYZ1", "98.5"), "bad_pi"),
                            (("FM", "", "D312", "98.5"), "no_ecc"), (("FM", "E0", "D312", "abc"), "bad_freq")]:

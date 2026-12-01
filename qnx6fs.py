@@ -20,6 +20,7 @@ Public API:
   QNX6Reader(path)     read an image (walk, read_inode_data, iter_inode_data, extract_to);
                        geometry and block trees are validated, a broken image raises QNX6Error.
   QNX6Writer(...)      build an image from a directory tree; write() is atomic (tmp + fsync + rename).
+  QNX6Patcher(...)     write a copy of an existing image changed in place to match a tree (the app's build).
   validate_image(path) -> {'files': n, 'version': str}; walks the whole image (checksum, every
                        directory and block tree) and raises QNX6Error if it is broken or holds no files.
   QNX6Error            ValueError subclass for invalid / truncated / crafted images.
@@ -129,6 +130,16 @@ def _contained(root, relpath):
 
 class QNX6Error(ValueError):
     """The file is not a valid, complete QNX6 image (truncated, corrupt or crafted)."""
+
+
+class QNX6Full(QNX6Error):
+    """The files do not fit into an image of the requested size (nothing was written)."""
+
+    def __init__(self, needed_blocks, available_blocks, blocksize):
+        self.needed_blocks, self.available_blocks, self.blocksize = needed_blocks, available_blocks, blocksize
+        self.missing_bytes = (needed_blocks - available_blocks) * blocksize
+        super().__init__(f"too many files for the image: {needed_blocks} blocks needed > "
+                         f"{available_blocks} available ({self.missing_bytes / 1048576:.1f} MB missing)")
 
 
 VALID_BLOCKSIZES = (512, 1024, 2048, 4096)
@@ -817,8 +828,7 @@ class QNX6Writer:
 
         used_blocks = self.next_block
         if used_blocks > self.num_blocks:
-            raise QNX6Error(f"too many files for the image: {used_blocks} blocks needed > "
-                            f"{self.num_blocks} available (increase image_size)")
+            raise QNX6Full(used_blocks, self.num_blocks, bs)
         self.free_blocks = self.num_blocks - used_blocks
         self.free_inodes = self.num_inodes - self.num_objects
 
@@ -966,6 +976,498 @@ class QNX6Writer:
             'free_inodes': self.free_inodes, 'num_blocks': self.num_blocks,
             'used_blocks': self.next_block, 'free_blocks': self.free_blocks,
             'size': len(data),
+        }
+
+
+# ---------- patcher (change an existing image in place) ----------
+
+def rebuilt_by_writer(path):
+    """True when the image is a car's image (Version.inf "SYNC...") built by QNX6Writer (LogosUpdater
+    0.9-0.11): serials 2/1 with both superblocks on the same trees. A Ford image that has been mounted has a
+    higher serial and the older superblock on older trees. Patching keeps the layout of the image it
+    starts from, so a rebuilt one keeps the rebuilt layout (see QNX6Patcher)."""
+    size = os.path.getsize(path)
+    with open(path, 'rb') as f:
+        f.seek(BOOTBLOCK_SIZE)
+        sb1 = f.read(512)
+        sb2 = None
+        for off in _sb2_candidates(size, sb1):
+            f.seek(off)
+            s = f.read(512)
+            if _sb_valid(s):
+                sb2 = s
+                break
+    if not (_sb_valid(sb1) and sb2):
+        return False
+    serials = sorted((struct.unpack_from('<Q', sb1, 8)[0], struct.unpack_from('<Q', sb2, 8)[0]))
+    if serials != [1, 2] or sb1[0x48:0x48 + 320] != sb2[0x48:0x48 + 320]:
+        return False
+    try:                                # a car's image (Ford firmware version), not a demo/test one
+        return validate_image(path)['version'].upper().startswith('SYNC')
+    except QNX6Error:
+        return False
+
+
+class QNX6Patcher:
+    """Writes a copy of an existing QNX6 image whose files equal the tree `srcdir`, changing only what
+    differs: a new file takes a free inode, free blocks (from the image's own bitmap) and the first free
+    slot of its directory; a changed file keeps its inode and directory entry and gets new blocks (the
+    old ones are freed); a file missing from srcdir is removed. Everything else (inode numbers, block
+    layout, unchanged files, bootblock) stays byte for byte.
+
+    Why not QNX6Writer: on the Sync 3.4 emulator an image rebuilt from scratch by QNX6Writer, with
+    identical files, shows every other station logo blank (Ford's original: all of them), so the
+    builder keeps Ford's layout instead of recreating it.
+
+    The active superblock keeps its serial and gets the new free counts; the other one becomes its
+    copy with serial - 1 (the older snapshot's trees are not kept: their blocks may be reused)."""
+
+    def __init__(self, srcdir, template_img, build_time=None):
+        import time as _time
+        self.srcdir = srcdir.rstrip('/\\') or srcdir
+        self.template = template_img
+        self.build_time = int(_time.time()) if build_time is None else build_time
+        self.added = self.replaced = self.removed = self.dirs_added = 0
+
+    # ---- low level on the in-memory copy ----
+    def _boff(self, b):
+        return BOOTBLOCK_SIZE + SUPERBLOCK_AREA + b * self.bs
+
+    def _block(self, b):
+        o = self._boff(b)
+        return self.img[o:o + self.bs]
+
+    def _put(self, b, data):
+        o = self._boff(b)
+        self.img[o:o + self.bs] = bytes(data).ljust(self.bs, b'\x00')
+
+    def _inode_off(self, ino):
+        idx, inner = divmod((ino - 1) * INODE_SIZE, self.bs)
+        return self._boff(self.inode_blocks[idx]) + inner
+
+    def _raw_inode(self, ino):
+        o = self._inode_off(ino)
+        return bytearray(self.img[o:o + INODE_SIZE])
+
+    def _set_inode(self, ino, raw):
+        o = self._inode_off(ino)
+        self.img[o:o + INODE_SIZE] = raw
+
+    # ---- block bitmap ----
+    def _used(self, b):
+        return self.bitmap[b >> 3] & (1 << (b & 7))
+
+    def _mark(self, b, used):
+        if used:
+            self.bitmap[b >> 3] |= 1 << (b & 7)
+        else:
+            self.bitmap[b >> 3] &= ~(1 << (b & 7)) & 0xFF
+
+    def _alloc(self, n):
+        """n free blocks: the first run of n contiguous ones, else the first n free ones."""
+        if n == 0:
+            return []
+        if n > len(self.free):
+            raise QNX6Full(self.net_used + n, self.free_at_start, self.bs)
+        free, start, run = self.free, None, 0
+        for i in range(len(free)):
+            if i == 0 or free[i] != free[i - 1] + 1:
+                run = i
+            if i - run + 1 == n:
+                start = run
+                break
+        if start is None:                   # no run long enough: the first n free blocks
+            start = 0
+        got = free[start:start + n]
+        del free[start:start + n]
+        for b in got:
+            self._mark(b, True)
+        self.net_used += n
+        return got
+
+    def _alloc_high(self):
+        """One free block from the top of the volume, for an indirect (pointer) block.
+
+        Ford's images keep indirect blocks far from the data they point to. In the emulator, an image whose
+        >16-block file had its indirect block right after its data made the radio show every second
+        logo blank from then on (2026-12-01, experiments rt/pt/X4/X6)."""
+        if not self.free:
+            raise QNX6Full(self.net_used + 1, self.free_at_start, self.bs)
+        b = self.free.pop()
+        self._mark(b, True)
+        self.net_used += 1
+        return b
+
+    def _release(self, blocks):
+        import bisect
+        for b in blocks:
+            if not self._used(b):
+                raise QNX6Error(f"block {b} freed twice (inconsistent image)")
+            self._mark(b, False)
+            bisect.insort(self.free, b)
+        self.net_used -= len(blocks)
+
+    def _tree_all(self, ptrs, levels, size):
+        """(data blocks, indirect blocks) of a tree in the in-memory image."""
+        need = (size + self.bs - 1) // self.bs
+        data, ind = [], []
+        ppb = self.bs // 4
+
+        def descend(p, lv):
+            if lv == 0:
+                data.append(p)
+                return
+            ind.append(p)
+            for q in struct.unpack('<%dI' % ppb, self._block(p)):
+                if len(data) >= need:
+                    return
+                if q != PTR_NONE:
+                    descend(q, lv - 1)
+
+        for p in ptrs:
+            if len(data) >= need:
+                break
+            if p != PTR_NONE:
+                descend(p, levels)
+        return data, ind
+
+    def _make_tree(self, data):
+        """Pointer tree over data blocks (indirect blocks allocated here): (ptr16, levels)."""
+        ppb = self.bs // 4
+        cur, levels = list(data), 0
+        while len(cur) > 16:
+            levels += 1
+            if levels > MAX_LEVELS:
+                raise QNX6Error("file too large for the block tree")
+            nxt = []
+            for i in range(0, len(cur), ppb):
+                chunk = cur[i:i + ppb]
+                b = self._alloc_high()
+                self._put(b, struct.pack('<%dI' % ppb, *(chunk + [PTR_NONE] * (ppb - len(chunk)))))
+                nxt.append(b)
+            cur = nxt
+        return cur + [PTR_NONE] * (16 - len(cur)), levels
+
+    @staticmethod
+    def _tree_cost(n, bs):
+        """Blocks (data + indirect) a tree over n data blocks takes."""
+        total, cur = n, n
+        while cur > 16:
+            cur = (cur + bs // 4 - 1) // (bs // 4)
+            total += cur
+        return total
+
+    # ---- inodes ----
+    @staticmethod
+    def _inode_set_tree(raw, size, ptr, levels):
+        struct.pack_into('<Q', raw, 0, size)
+        struct.pack_into('<16I', raw, 0x24, *ptr)
+        raw[0x64] = levels
+
+    def _free_inode(self):
+        if not self.free_inos:
+            self._grow_inode_table()
+        self.inos_used += 1
+        return self.free_inos.pop(0)
+
+    def _grow_inode_table(self):
+        """One more block of inodes (images built with no spare inodes, e.g. by QNX6Writer)."""
+        size, ptr, levels = self.iroot
+        _, old_ind = self._tree_all(ptr, levels, size)
+        blk = self._alloc(1)[0]
+        self._put(blk, b'')
+        self.inode_blocks.append(blk)
+        self._release(old_ind)
+        ptr, levels = self._make_tree(self.inode_blocks)
+        ipb = self.bs // INODE_SIZE
+        first = self.num_inodes + 1
+        self.num_inodes += ipb
+        self.sb_free_inodes += ipb
+        self.iroot = (self.num_inodes * INODE_SIZE, ptr, levels)
+        self.free_inos.extend(range(first, first + ipb))
+
+    def _write_file(self, ino, raw, src):
+        with open(src, 'rb') as f:
+            data = f.read()
+        st = os.stat(src)
+        n = (len(data) + self.bs - 1) // self.bs
+        blocks = self._alloc(n)
+        for i, b in enumerate(blocks):
+            self._put(b, data[i * self.bs:(i + 1) * self.bs])
+        ptr, levels = self._make_tree(blocks) if blocks else ([PTR_NONE] * 16, 0)
+        self._inode_set_tree(raw, len(data), ptr, levels)
+        mt = int(st.st_mtime)
+        struct.pack_into('<IIII', raw, 0x10, self.build_time, mt, mt, self.build_time)   # ftime mtime atime ctime
+        self._set_inode(ino, raw)
+
+    def _drop_blocks(self, raw):
+        ino = Inode(bytes(raw))
+        data, ind = self._tree_all(ino.block_ptr, ino.filelevels, ino.size)
+        self._release(data + ind)
+
+    # ---- directories ----
+    def _dir_slots(self, dino):
+        raw = self._raw_inode(dino)
+        ino = Inode(bytes(raw))
+        data, _ = self._tree_all(ino.block_ptr, ino.filelevels, ino.size)
+        return raw, data
+
+    def _dir_add(self, dino, name, child):
+        nb = name.encode('utf-8')
+        if len(nb) > SHORT_NAME_MAX:
+            raise QNX6Error(f"name longer than {SHORT_NAME_MAX} bytes is not supported when patching: {name}")
+        entry = struct.pack('<IB', child, len(nb)) + nb.ljust(SHORT_NAME_MAX, b'\x00')
+        raw, data = self._dir_slots(dino)
+        for b in data:
+            blk = self._block(b)
+            for off in range(0, self.bs, DIR_ENTRY_SIZE):
+                if struct.unpack_from('<I', blk, off)[0] == 0:
+                    o = self._boff(b) + off
+                    self.img[o:o + DIR_ENTRY_SIZE] = entry
+                    self._touch_dir(dino, raw)
+                    return
+        # directory full: one more block, new pointer tree (the old indirect blocks are freed)
+        ino = Inode(bytes(raw))
+        _, old_ind = self._tree_all(ino.block_ptr, ino.filelevels, ino.size)
+        nb_ = self._alloc(1)[0]
+        self._put(nb_, entry)
+        self._release(old_ind)
+        ptr, levels = self._make_tree(data + [nb_])
+        self._inode_set_tree(raw, (len(data) + 1) * self.bs, ptr, levels)
+        self._touch_dir(dino, raw)
+
+    def _dir_remove(self, dino, child):
+        _, data = self._dir_slots(dino)
+        for b in data:
+            blk = self._block(b)
+            for off in range(0, self.bs, DIR_ENTRY_SIZE):
+                if struct.unpack_from('<I', blk, off)[0] == child and blk[off + 4]:
+                    if blk[off + 4] != 0xFF and bytes(blk[off + 5:off + 5 + blk[off + 4]]) in (b'.', b'..'):
+                        continue
+                    o = self._boff(b) + off
+                    self.img[o:o + DIR_ENTRY_SIZE] = b'\x00' * DIR_ENTRY_SIZE
+                    self._touch_dir(dino, self._raw_inode(dino))
+                    return
+        raise QNX6Error(f"directory entry of inode {child} not found")
+
+    def _touch_dir(self, dino, raw):
+        struct.pack_into('<I', raw, 0x14, self.build_time)       # mtime
+        struct.pack_into('<I', raw, 0x1c, self.build_time)       # ctime
+        self._set_inode(dino, raw)
+
+    # ---- the image tree ----
+    def _scan_image(self, r):
+        """{relpath: (ino, is_dir, parent_ino)} of the image (paths with '/' separators, no leading '/')."""
+        out = {}
+
+        def walk(dino, prefix, depth):
+            for name, child in r.read_dir(r.get_inode(dino), prefix or '/'):
+                path = f'{prefix}/{name}' if prefix else name
+                node = r.get_inode(child)
+                if node.is_dir():
+                    if depth > MAX_DEPTH:
+                        raise QNX6Error(f"{path}: directories nested too deep")
+                    out[path] = (child, True, dino)
+                    walk(child, path, depth + 1)
+                elif node.is_reg():
+                    out[path] = (child, False, dino)
+        walk(ROOT_INO, '', 0)
+        return out
+
+    def _scan_src(self):
+        out = {}
+        for d, dirs, files in os.walk(self.srcdir):
+            rel = os.path.relpath(d, self.srcdir).replace(os.sep, '/')
+            rel = '' if rel == '.' else rel
+            dirs.sort()
+            for n in dirs:
+                out[f'{rel}/{n}' if rel else n] = (True, os.path.join(d, n))
+            for n in sorted(files):
+                out[f'{rel}/{n}' if rel else n] = (False, os.path.join(d, n))
+        return out
+
+    def _same(self, r, ino, src):
+        node = r.get_inode(ino)
+        if node.size != os.path.getsize(src):
+            return False
+        with open(src, 'rb') as f:
+            for chunk in r.iter_inode_data(node):
+                if f.read(len(chunk)) != chunk:
+                    return False
+        return True
+
+    # ---- main ----
+    def build(self):
+        with open(self.template, 'rb') as f:
+            self.img = bytearray(f.read())
+        with QNX6Reader(self.template) as r:
+            if not r.checksum_ok:
+                raise QNX6Error(f"{self.template}: superblock checksum mismatch, refusing to patch")
+            self.bs = r.blocksize
+            self.num_blocks = r.num_blocks
+            self.inode_blocks = list(r._inode_blocks)
+            rb = r.root_bitmap
+            self.bitmap_blocks = r.tree_blocks(rb.ptr, rb.levels, rb.size, 'bitmap')
+            self.bitmap = bytearray(b''.join(r.read_block(b) for b in self.bitmap_blocks))
+            self.free = [b for b in range(self.num_blocks) if not self._used(b)]
+            self.free_at_start = len(self.free)
+            self.net_used = 0
+            if len(self.free) != r.free_blocks:
+                _log.warning("QNX6 image %s: superblock says %d free blocks, the bitmap %d",
+                             self.template, r.free_blocks, len(self.free))
+            self.free_inos = [i for i in range(1, r._inode_count + 1)
+                              if struct.unpack_from('<H', self._raw_inode(i), 0x20)[0] == 0]
+            self.inos_used = 0
+            self.sb_free_blocks, self.sb_free_inodes = r.free_blocks, r.free_inodes
+            self.num_inodes = r.num_inodes
+            ri = r.root_inode
+            self.iroot = (ri.size, list(ri.ptr), ri.levels)
+            if ri.size != self.num_inodes * INODE_SIZE:
+                raise QNX6Error(f"inode table size {ri.size} != {self.num_inodes} inodes, refusing to patch")
+            have = self._scan_image(r)
+            src = self._scan_src()
+            # a template file inode / directory inode to copy the image's own conventions from
+            self.file_tmpl = self.dir_tmpl = None
+            for path, (ino, is_dir, _) in have.items():
+                if is_dir and self.dir_tmpl is None and '/' not in path and not path.startswith('.'):
+                    self.dir_tmpl = self._raw_inode(ino)
+                if not is_dir and self.file_tmpl is None:
+                    self.file_tmpl = self._raw_inode(ino)
+            lower = {}
+            for p in have:
+                lower.setdefault(p.upper(), p)
+            src_up = {q.upper() for q in src}
+            removed = [p for p in have if not have[p][1] and p.upper() not in src_up]
+            gone_dirs = [p for p in have if have[p][1] and p.upper() not in src_up]
+            if gone_dirs:
+                raise QNX6Error(f"removing directories is not supported when patching: {gone_dirs[:3]}")
+            changed, new_dirs, new_files = [], [], []
+            for p, (is_dir, full) in src.items():
+                ip = p if p in have else lower.get(p.upper())
+                if ip is None:
+                    (new_dirs if is_dir else new_files).append(p)
+                elif not is_dir and not have[ip][1] and not self._same(r, have[ip][0], full):
+                    changed.append((ip, full))
+                elif is_dir != have[ip][1]:
+                    raise QNX6Error(f"{p}: a file and a directory of the same name")
+        # space check before touching anything (QNX6Full with the missing amount)
+        bs = self.bs
+        need = sum(self._tree_cost((os.path.getsize(src[p][1]) + bs - 1) // bs, bs) for p in new_files)
+        need += sum(self._tree_cost((os.path.getsize(f) + bs - 1) // bs, bs) for _, f in changed)
+        need += len(new_dirs) + (len(new_files) + len(new_dirs)) // (bs // DIR_ENTRY_SIZE) + 1
+        freed = 0
+        for p, _ in changed:
+            n = Inode(bytes(self._raw_inode(have[p][0])))
+            freed += self._tree_cost((n.size + bs - 1) // bs, bs)
+        if need > self.free_at_start + freed:
+            raise QNX6Full(need, self.free_at_start + freed, bs)
+
+        for p in removed:
+            ino, _, parent = have[p]
+            self._drop_blocks(self._raw_inode(ino))
+            self._dir_remove(parent, ino)
+            self._set_inode(ino, bytearray(INODE_SIZE))
+            self.free_inos.append(ino)
+            self.inos_used -= 1
+            self.removed += 1
+        self.free_inos.sort()
+        for p, full in changed:
+            ino = have[p][0]
+            raw = self._raw_inode(ino)
+            self._drop_blocks(raw)
+            self._write_file(ino, raw, full)
+            self.replaced += 1
+        for p in sorted(new_dirs, key=lambda x: x.count('/')):
+            parent = ROOT_INO if '/' not in p else have[p.rsplit('/', 1)[0]][0]
+            ino = self._free_inode()
+            blk = self._alloc(1)[0]
+            self._put(blk, self._dirent(ino, '.') + self._dirent(parent, '..'))
+            raw = bytearray(self.dir_tmpl) if self.dir_tmpl else bytearray(INODE_SIZE)
+            if not self.dir_tmpl:
+                struct.pack_into('<HHB', raw, 0x20, DIR_MODE, DIR_EXT_MODE, 0)
+                raw[0x65] = DIR_STATUS
+            struct.pack_into('<IIII', raw, 0x10, self.build_time, self.build_time, self.build_time, self.build_time)
+            struct.pack_into('<H', raw, 0x22, 2)                      # link count: '.' + entry in parent
+            self._inode_set_tree(raw, bs, [blk] + [PTR_NONE] * 15, 0)
+            self._set_inode(ino, raw)
+            self._dir_add(parent, p.rsplit('/', 1)[-1], ino)
+            praw = self._raw_inode(parent)                           # parent gains a '..' link
+            struct.pack_into('<H', praw, 0x22, struct.unpack_from('<H', praw, 0x22)[0] + 1)
+            self._set_inode(parent, praw)
+            have[p] = (ino, True, parent)
+            self.dirs_added += 1
+        for p in new_files:
+            parent = ROOT_INO if '/' not in p else have[p.rsplit('/', 1)[0]][0]
+            ino = self._free_inode()
+            raw = bytearray(self.file_tmpl) if self.file_tmpl else bytearray(INODE_SIZE)
+            if not self.file_tmpl:
+                struct.pack_into('<HH', raw, 0x20, FILE_MODE, FILE_EXT_MODE)
+                raw[0x65] = FILE_STATUS
+            struct.pack_into('<H', raw, 0x22, 1)
+            self._write_file(ino, raw, src[p][1])
+            self._dir_add(parent, p.rsplit('/', 1)[-1], ino)
+            self.added += 1
+
+        # bitmap back into its own blocks, then the superblocks
+        for i, b in enumerate(self.bitmap_blocks):
+            self._put(b, self.bitmap[i * bs:(i + 1) * bs])
+        self.free_blocks = self.sb_free_blocks - self.net_used
+        self.free_inodes = self.sb_free_inodes - self.inos_used
+        if self.added or self.replaced or self.removed or self.dirs_added:
+            self._superblocks()             # nothing changed: the template's bytes as they are
+        return bytes(self.img)
+
+    def _dirent(self, ino, name):
+        nb = name.encode('utf-8')
+        return struct.pack('<IB', ino, len(nb)) + nb.ljust(SHORT_NAME_MAX, b'\x00')
+
+    def _superblocks(self):
+        size = len(self.img)
+        sb1 = bytes(self.img[BOOTBLOCK_SIZE:BOOTBLOCK_SIZE + 512])
+        sb2_off = None
+        for off in _sb2_candidates(size, sb1):
+            if _sb_valid(bytes(self.img[off:off + 512])):
+                sb2_off = off
+                break
+        sbs = [(BOOTBLOCK_SIZE, sb1)] + ([(sb2_off, bytes(self.img[sb2_off:sb2_off + 512]))] if sb2_off else [])
+        good = [(o, s) for o, s in sbs if _sb_valid(s)]
+        act_off, act = max(good, key=lambda x: struct.unpack_from('<Q', x[1], 8)[0])
+        sb = bytearray(act)
+        struct.pack_into('<II', sb, 0x34, self.num_inodes, self.free_inodes)
+        size, ptr, levels = self.iroot
+        struct.pack_into('<Q16IB', sb, 0x48, size, *ptr, levels)
+        struct.pack_into('<I', sb, 0x40, self.free_blocks)
+        struct.pack_into('<I', sb, 4, crc32_be(bytes(sb[8:512])))
+        self.img[act_off:act_off + 512] = sb
+        other = sb2_off if act_off == BOOTBLOCK_SIZE else BOOTBLOCK_SIZE
+        if other is not None:
+            sb_o = bytearray(sb)
+            serial = struct.unpack_from('<Q', sb, 8)[0]
+            struct.pack_into('<Q', sb_o, 8, max(serial - 1, 0))
+            struct.pack_into('<I', sb_o, 4, crc32_be(bytes(sb_o[8:512])))
+            self.img[other:other + 512] = sb_o
+
+    def write(self, out_path):
+        """Patch and write atomically (<out>.tmp, fsync, rename), like QNX6Writer.write."""
+        data = self.build()
+        tmp = out_path + '.tmp'
+        try:
+            with open(tmp, 'wb') as g:
+                g.write(data)
+                g.flush()
+                os.fsync(g.fileno())
+            os.replace(tmp, out_path)
+        except BaseException:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+            raise
+        return {
+            'mode': 'patch', 'added': self.added, 'replaced': self.replaced, 'removed': self.removed,
+            'dirs_added': self.dirs_added, 'inodes': self.num_inodes, 'free_inodes': self.free_inodes,
+            'num_blocks': self.num_blocks, 'used_blocks': self.num_blocks - self.free_blocks,
+            'free_blocks': self.free_blocks, 'size': len(data),
         }
 
 

@@ -256,6 +256,15 @@ class Pipeline(unittest.TestCase):
         st = self.run_update()
         self.assertEqual(st['error']['key'], 'err.source_layout')
 
+    def test_unexpected_error_is_reported_not_swallowed(self):
+        """A crash while reading the station list must stop the update with a message (0.11.0 and
+        older logged it and finished "successfully" with nothing done; the CLI then packed anyway)."""
+        src = self.source()
+        with mock.patch.object(type(src), 'fetch_stations', side_effect=RuntimeError('disk full')):
+            st = ford_db.run_update(self.cfg, src, True, True, ford_db.UpdateProgress())
+        self.assertEqual(st['error']['key'], 'err.source_failed')
+        self.assertIn('disk full', st['error']['fmt']['error'])
+
     def test_budget_stops_update(self):
         self.cfg['fetch']['budget'] = 3
         st = self.run_update()

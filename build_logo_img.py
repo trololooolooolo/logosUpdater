@@ -2,13 +2,14 @@
 """Buduje nowy obraz QNX6 station_logos: oryginał + nowe logo z logos_sync5/.
 
 W całości w Pythonie na Ubuntu — bez sudo, bez QEMU, bez QNX SDP.
-Wykorzystuje qnx6fs.QNX6Reader (ekstrakcja) i QNX6Writer (budowa).
+Wykorzystuje qnx6fs.QNX6Reader (ekstrakcja) i QNX6Patcher (łatanie kopii oryginału w miejscu).
 
 Workflow:
   python3 build_logo_img.py                 # dograj brakujące logo, zbuduj obraz
   python3 build_logo_img.py --overwrite     # nadpisz też istniejące (po zmianie)
   python3 build_logo_img.py --dry-run       # tylko pokaż co by się zmieniło
 """
+import logging
 import os
 import sys
 import time
@@ -16,7 +17,7 @@ import shutil
 import hashlib
 import argparse
 
-from qnx6fs import QNX6Reader, QNX6Writer
+from qnx6fs import QNX6Reader, QNX6Patcher, rebuilt_by_writer
 
 ORIG_IMG = 'station_logos.img'
 SYNC_DIR = 'logos_sync5'
@@ -49,7 +50,7 @@ def merge(sync_dir, target_dir, overwrite=False, choices=None, styled_dir=None):
             del choices[k]
     added = updated = skipped = 0
     if not os.path.isdir(sync_dir):
-        print(f"[WARN] brak {sync_dir}/ — pomijam dogrywanie")
+        logging.getLogger(__name__).info("No %s/ — nothing new to add from it", sync_dir)
     else:
         for ecc in sorted(os.listdir(sync_dir)):
             if ecc.startswith('.'):
@@ -103,7 +104,7 @@ def _defaults():
             import config
             d.update({k: v for k, v in config.load_config('config.yaml')['paths'].items() if k in d})
         except Exception as e:
-            print(f"[WARN] config.yaml nieczytelny ({e}) — domyślne ścieżki")
+            print(f"[WARN] config.yaml unreadable ({e}) — using the default paths")
     return d
 
 
@@ -155,8 +156,10 @@ def main():
         bak = args.out + '.bak-' + time.strftime('%Y%m%d-%H%M%S')
         shutil.move(args.out, bak)
         print(f"[3] backup starego {args.out} -> {bak}")
-    w = QNX6Writer(args.work, template_img=args.img)
-    info = w.write(args.out)
+    if rebuilt_by_writer(args.img):
+        print("[WARN] the source image was rebuilt by LogosUpdater 0.9-0.11 (some logos may show blank in the car);"
+              " use the car's original image (SyncMyMod/backup/) as the source")
+    info = QNX6Patcher(args.work, args.img).write(args.out)
     from usb_package import mark_built
     mark_built(args.img, args.out)
     print(f"[3] zbudowano {args.out} ({time.time()-t1:.1f}s): {info}")
