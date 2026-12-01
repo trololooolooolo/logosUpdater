@@ -29,11 +29,10 @@ jobs:
       - name: Refuse a release with the placeholder project URL (it is sent in every User-Agent)
         shell: bash
         run: "! grep -q \"github.com/logosupdater/logosupdater\" fetcher.py"
-      - name: Version from the tag (sent in the User-Agent)
+      - name: version.py must match the tag (shown in the console, web UI and file properties)
         shell: bash
         run: |
-          python -c "import re,sys; p='fetcher.py'; s=open(p,encoding='utf-8').read(); open(p,'w',encoding='utf-8',newline='').write(re.sub(r'(?m)^VERSION = .*', 'VERSION = ' + repr(sys.argv[1]), s, count=1))" "${GITHUB_REF_NAME#v}"
-          grep '^VERSION' fetcher.py
+          grep "^VERSION = '${GITHUB_REF_NAME#v}'\$" version.py || { echo "::error::version.py says $(grep '^VERSION' version.py), tag is ${GITHUB_REF_NAME}"; exit 1; }
       - name: Third-party licences (bundled in the executable, attached to the release)
         run: python packaging/third_party_notices.py THIRD_PARTY_NOTICES.txt
       - run: pyinstaller --noconfirm --clean packaging/logosupdater.spec

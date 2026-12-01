@@ -31,7 +31,7 @@ from urllib.parse import urljoin, urlsplit
 
 logger = logging.getLogger(__name__)
 
-VERSION = '0.9.0'
+from version import VERSION  # noqa: E402  (one place: version.py)
 # Sent in the User-Agent of every request: site operators can see who is fetching and how to reach us.
 PROJECT_URL = 'https://github.com/trololooolooolo/logosUpdater'
 ROBOTS_AGENT = 'LogosUpdater'      # token matched against robots.txt User-agent lines

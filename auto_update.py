@@ -24,6 +24,8 @@ import sys
 import threading
 import time
 
+from version import VERSION
+
 
 def _ticker(progress, stop):
     """One console line per phase / every 15 s while the update runs (it can take minutes)."""
@@ -70,6 +72,7 @@ def main(argv=None):
     ap.add_argument('--config', metavar='PATH', default='config.yaml')
     ap.add_argument('--lang', metavar='CODE', default=None)
     ap.add_argument('--debug', action='store_true')
+    ap.add_argument('--version', action='version', version=f'LogosUpdater {VERSION}')
     args = ap.parse_args(argv)
 
     cfg = config.load_config(args.config, {'language': args.lang} if args.lang else {})
@@ -87,7 +90,7 @@ def main(argv=None):
 
 
 def _run(args, cfg, config):
-    report = {'started': time.strftime('%Y-%m-%d %H:%M:%S'), 'loaded': None, 'update': None,
+    report = {'version': VERSION, 'started': time.strftime('%Y-%m-%d %H:%M:%S'), 'loaded': None, 'update': None,
               'logo_changes': None, 'style': None, 'audit': None, 'build': None, 'package': None,
               'checklist': None, 'result': None}
 

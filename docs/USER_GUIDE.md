@@ -606,6 +606,12 @@ Each changed station row and each changed logo file counts once. So:
 
 The comparison is always with the files as you loaded them, not with what is in the car right now.
 
+**Which version do I have?**
+The version is next to the LogosUpdater name at the top left of the page (e.g. `v0.12.0`), in the
+`SERVER:` line of the console window, in `SyncMyMod/README_USB.txt` of every package and (Windows) in
+the `.exe` file properties, on the *Details* tab. From the command line:
+`LogosUpdater-windows-x64.exe --version` or `python view_stations.py --version`.
+
 **Where is my data? How do I back it up?**
 Everything the app writes is in one folder:
 
@@ -616,6 +622,41 @@ Everything the app writes is in one folder:
 Your working copies are in its `work/` subfolder, ready packages in `usb_package/` (the 3 newest are
 kept). To back up your work or move to another computer, copy the whole folder. Details:
 [CONFIG.md — Where your data lives](CONFIG.md#where-your-data-lives).
+
+**New version of the app: do my styles stay?**
+Yes, as long as the new version runs on the same data folder (see above). Styles are not stored in
+the program but in files next to it:
+
+| What | Where |
+|---|---|
+| Styled logos, their settings, your presets and saved country styles | the `logos_styled/` folder (with `_meta.json` in it) |
+| Saved AI answers (reusing them costs nothing) | `logos_styled/_ai/` |
+| Which files go with their style (your 🎨 picks) | `logo_choices.json` |
+| AI keys | `config.yaml` |
+
+How to move to a new release:
+- **Ready-made file:** replace just the file (e.g. `LogosUpdater-windows-x64.exe`) with the new one,
+  in the same folder. Don't move the app to a new, empty folder.
+- **From source:** `git pull` in the same folder, or keep the data apart in `LOGOSUPDATER_DATA`.
+- **Docker:** new image, same `logosupdater-data` volume.
+- **Another computer:** copy `logos_styled/` (all of it, with `_meta.json` and `_ai/`) and
+  `logo_choices.json` into the new install's data folder; `config.yaml` only if you want the AI keys
+  too.
+
+Before you change versions, back up `logos_styled/` and `logo_choices.json` — that is your own work
+on how the logos look.
+
+After the new version and a new data update:
+- new logos of a country with a saved style get it with **🖌 Saved style → new logos (N)** (or on
+  their own in the [automatic update](#automatic-update-without-the-browser)); AI is not called, and
+  logos with ⚠ wait for you;
+- logos whose picture changed at the source are marked **⚠ outdated**; **🖌 Re-render outdated**
+  applies the style again with the same settings;
+- styles made in 0.9.x don't know which picture they came from, so they are never marked outdated
+  — if you know the picture changed, restyle them by hand.
+
+Styles belong to the logo file name (e.g. `E2/ABCD1234.PNG`), so they also work after you load
+another set from the car with the same files.
 
 ## Disclaimer
 

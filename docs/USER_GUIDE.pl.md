@@ -609,6 +609,12 @@ Każdy zmieniony wiersz stacji i każdy zmieniony plik logo liczy się raz. Czyl
 
 Porównanie jest zawsze z plikami z chwili wczytania, a nie z tym, co jest teraz w aucie.
 
+**Którą wersję mam?**
+Wersja jest obok nazwy LogosUpdater w lewym górnym rogu strony (np. `v0.12.0`), w linii `SERVER:` w
+oknie konsoli, w `SyncMyMod/README_USB.txt` każdej paczki i (Windows) we właściwościach pliku `.exe`,
+na karcie *Szczegóły*. Z wiersza poleceń: `LogosUpdater-windows-x64.exe --version` albo
+`python view_stations.py --version`.
+
 **Gdzie są moje dane? Jak zrobić kopię?**
 Wszystko, co aplikacja zapisuje, jest w jednym katalogu:
 
@@ -619,6 +625,40 @@ Wszystko, co aplikacja zapisuje, jest w jednym katalogu:
 Kopie robocze są w podkatalogu `work/`, gotowe paczki w `usb_package/` (zostają 3 najnowsze). Żeby
 zrobić kopię pracy albo przenieść się na inny komputer, skopiuj cały katalog. Szczegóły (po
 angielsku): [CONFIG.md — Where your data lives](CONFIG.md#where-your-data-lives).
+
+**Nowa wersja programu: czy moje style zostaną?**
+Tak, jeśli nowa wersja działa na tym samym katalogu danych (zob. wyżej). Style nie są zapisane
+w programie, tylko w plikach obok niego:
+
+| Co | Gdzie |
+|---|---|
+| Wystylizowane logo, ich ustawienia, Twoje presety i zapisany styl kraju | katalog `logos_styled/` (w nim `_meta.json`) |
+| Zapisane odpowiedzi AI (ponowne użycie nic nie kosztuje) | `logos_styled/_ai/` |
+| Które pliki mają iść ze stylem (wybór w 🎨) | `logo_choices.json` |
+| Klucze AI | `config.yaml` |
+
+Jak przejść na nowe wydanie:
+- **Gotowy plik:** zastąp sam plik (np. `LogosUpdater-windows-x64.exe`) nowym, w tym samym katalogu.
+  Nie przenoś programu do nowego, pustego katalogu.
+- **Ze źródeł:** `git pull` w tym samym katalogu albo trzymaj dane osobno w `LOGOSUPDATER_DATA`.
+- **Docker:** nowy obraz, ten sam wolumen `logosupdater-data`.
+- **Inny komputer:** skopiuj `logos_styled/` (całość, z `_meta.json` i `_ai/`) i `logo_choices.json`
+  do katalogu danych nowej instalacji; `config.yaml` tylko jeśli chcesz przenieść też klucze AI.
+
+Przed zmianą wersji zrób kopię `logos_styled/` i `logo_choices.json` — to Twoja ręczna praca nad
+wyglądem logo.
+
+Po zmianie wersji i nowej aktualizacji danych:
+- nowe logo kraju z zapisanym stylem dostaną go przyciskiem **🖌 Zapisany styl → nowe logo (N)** (albo
+  same w [automatycznej aktualizacji](#automatyczna-aktualizacja-bez-przeglądarki)); AI nie jest
+  wtedy wołane, a logo z ⚠ czekają na Ciebie;
+- logo, których obrazek zmienił się w źródle, są oznaczone **⚠ nieaktualny**; **🖌 Przelicz
+  nieaktualne** nakłada na nie styl od nowa z tymi samymi ustawieniami;
+- style zrobione w wersjach 0.9.x nie wiedzą, z jakiego obrazka powstały, więc nigdy nie są
+  oznaczane jako nieaktualne — jeśli wiesz, że obrazek się zmienił, przelicz je ręcznie.
+
+Style są przypisane do nazwy pliku logo (np. `E2/ABCD1234.PNG`), więc działają też po wczytaniu
+innego zestawu z auta z tymi samymi plikami.
 
 ## Zastrzeżenia
 

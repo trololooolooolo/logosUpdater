@@ -30,6 +30,31 @@ each system. Docker: `docker compose up -d`, then open <http://localhost:8000>.
 No file for your system there yet? Use the green **Code → Download ZIP** button and run it
 from source (see the user guide).
 
+## Code signing policy
+
+The Windows file is **not code-signed yet**, so Windows SmartScreen warns on its first start (the
+user guide shows how to start it anyway). We are applying for free code signing by the SignPath
+Foundation; once it is granted, signed Windows releases will say here: *Free code signing provided by
+[SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org)*.
+
+- Only files built by [`.github/workflows/release.yml`](.github/workflows/release.yml) from a tagged
+  commit of this repository are signed, and each signing request is approved by hand.
+- Committers, reviewers and approvers: [trololooolooolo](https://github.com/trololooolooolo) (sole
+  maintainer). Changes from others come as pull requests and are reviewed before merging.
+- Every file shows its version (`--version`, the page title row, Windows file properties).
+
+**Privacy.** LogosUpdater has no telemetry and no account. It sends nothing to other networked
+systems unless you ask for it:
+- **Update from source** downloads station lists, station pages and logo images from the data source
+  you chose (e.g. radiopolska.pl); requests name the app and this repository in the User-Agent.
+- **Logo from a URL** downloads the image address you enter.
+- **AI styling** (optional, only with your own API key) sends the selected logo images to the AI
+  provider you chose (Google Gemini or kie.ai); their privacy policies apply.
+- The separate script `ocr_api_scanner.py` (run by hand, not part of the app) sends logo images to
+  the OCR.space API with your own key.
+
+Your files, keys and settings stay on your computer.
+
 ## For users
 
 - **[User guide (English)](docs/USER_GUIDE.md)** — what you need, install, the four steps,

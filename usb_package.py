@@ -34,6 +34,7 @@ import re
 import shutil
 
 import config
+from version import VERSION
 import sqlite3
 import time
 import zipfile
@@ -50,7 +51,7 @@ _USB_FSTYPES = {'vfat', 'exfat', 'msdos', 'fuseblk', 'fat', 'fat32'}  # FAT32 / 
 
 AUTOINSTALL = r'''#!/bin/sh
 # LogosUpdater - FM/DAB station logos for Ford Sync 3 (QNX)
-# Generated: __DATE__   Source: __SOURCE__
+# Generated: __DATE__ by LogosUpdater __APP_VERSION__   Source: __SOURCE__
 # Requires FMods Tools __MIN_TOOLS__+ (instutility, remount_rw.sh, remount_ro.sh).
 
 FANCYNAME="FM/DAB Logos (LogosUpdater)"
@@ -289,7 +290,7 @@ waitForUsbRemoval
 
 README = '''LogosUpdater - USB package for Ford Sync 3 (FMods Tools)
 =========================================================
-Generated: {date}
+Generated: {date} by LogosUpdater {app_version}
 Set: {source}
 Image: {image} ({image_note})
 
@@ -333,7 +334,7 @@ Files
 =========================================================
 LogosUpdater - paczka USB dla Ford Sync 3 (FMods Tools)
 =========================================================
-Wygenerowano: {date}
+Wygenerowano: {date}, LogosUpdater {app_version}
 Zestaw: {source}
 Obraz: {image} ({image_note})
 
@@ -509,6 +510,7 @@ def _write_tree(root, img, db_fm, db_dab, source, image_note, sync=False):
     script = script.replace('__CRC_SELFTEST__', str(posix_cksum(b'LogosUpdater\n')[0]))
     script = (script.replace('__DATE__', _script_safe(date))
               .replace('__SOURCE__', _script_safe(source or '-'))
+              .replace('__APP_VERSION__', _script_safe(VERSION))
               .replace('__VERSION__', _script_safe(time.strftime('%Y-%m-%d')))
               .replace('__MIN_TOOLS__', MIN_TOOLS))
     # ASCII + LF only: QNX sh chokes on CRLF; the set name may carry non-ASCII
@@ -521,7 +523,8 @@ def _write_tree(root, img, db_fm, db_dab, source, image_note, sync=False):
                         for n, h in manifest.items())
     with open(os.path.join(root, PKG_DIR, 'README_USB.txt'), 'w', encoding='utf-8', newline='\n') as f:
         f.write(README.format(date=date, source=source or '-', image=os.path.basename(img),
-                              image_note=image_note, min_tools=MIN_TOOLS, files=listing))
+                              image_note=image_note, min_tools=MIN_TOOLS, files=listing,
+                              app_version=VERSION))
     return manifest
 
 

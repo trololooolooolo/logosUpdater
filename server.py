@@ -22,6 +22,7 @@ import logging
 
 import requests
 import config
+from version import VERSION
 import i18n
 import ford_db
 import sources
@@ -435,7 +436,7 @@ def session_state():
             fw = config._image_version(IMG_ORIG)
         except Exception:
             fw = ''
-    return {'status': 'ok', 'has_data': not missing, 'missing': missing, 'loaded': config.loaded_info(CFG),
+    return {'status': 'ok', 'version': VERSION, 'has_data': not missing, 'missing': missing, 'loaded': config.loaded_info(CFG),
             'firmware': fw, 'rows': rows, 'step': 2 if not missing else 1,
             'source': {'id': getattr(SOURCE, 'id', 'none'), 'name': getattr(SOURCE, 'name', '')}}
 
@@ -2191,9 +2192,9 @@ def render_index(country=''):
     def js(obj):        # JSON inside <script>: "</" must not close the tag (names come from folders/DBs)
         return json.dumps(obj, ensure_ascii=False).replace('</', '<\\/')
     parts = {'__LANG__': html.escape(str(CFG.get('language', 'en'))), '__ROWS__': _build_rows(country),
-             '__T_JSON__': js(T), '__CFG_JSON__': js(cfg)}
+             '__T_JSON__': js(T), '__CFG_JSON__': js(cfg), '__VERSION__': html.escape(VERSION)}
     # one pass: a station or folder named like a placeholder must not be substituted again
-    return re.sub('__(?:LANG|ROWS|T_JSON|CFG_JSON)__', lambda m: parts[m.group(0)], INDEX_TEMPLATE)
+    return re.sub('__(?:LANG|ROWS|T_JSON|CFG_JSON|VERSION)__', lambda m: parts[m.group(0)], INDEX_TEMPLATE)
 
 
 class _AppServer(http.server.ThreadingHTTPServer):
@@ -2269,10 +2270,10 @@ def run(cfg, source, log_file='sync_log.txt', config_path='config.yaml', open_br
     host = (cfg.get('server') or {}).get('host') or '127.0.0.1'
     httpd, PORT = _bind_server(host, PORT)
     if host in ('127.0.0.1', 'localhost', '::1'):
-        print(f"SERVER: http://127.0.0.1:{PORT}", flush=True)
+        print(f"SERVER: http://127.0.0.1:{PORT}  (LogosUpdater {VERSION})", flush=True)
     else:
         lan = get_local_ip() if host in ('0.0.0.0', '', '::') else host
-        print(f"SERVER: http://127.0.0.1:{PORT} / http://{lan}:{PORT}", flush=True)
+        print(f"SERVER: http://127.0.0.1:{PORT} / http://{lan}:{PORT}  (LogosUpdater {VERSION})", flush=True)
         logger.warning("Listening on %s: anyone on this network can open the UI and change the "
                        "loaded databases and logos (no password). Set server.host: 127.0.0.1 "
                        "to allow this computer only.", host)

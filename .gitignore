@@ -63,3 +63,6 @@ THIRD_PARTY_NOTICES.txt
 
 # emulator screenshots (local only)
 screenshots/
+
+# USB packages saved next to the code
+/usb_logos_*.zip

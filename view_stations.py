@@ -107,6 +107,8 @@ def main():
     # config.py registers --config/--lang/--port/--debug; we add --log-file.
     parser = argparse.ArgumentParser(description='LogosUpdater Station Viewer')
     parser.add_argument('--log-file', default='sync_log.txt', help='Log file path')
+    from version import VERSION
+    parser.add_argument('--version', action='version', version=f'LogosUpdater {VERSION}')
     import config as _config
     _config.add_config_cli_args(parser)
     # a typo such as --prots 8080 must not be ignored silently: argparse stops with a message
@@ -122,6 +124,7 @@ def main():
         handlers=[logging.FileHandler(args.log_file, encoding='utf-8'),
                   logging.StreamHandler(sys.stdout)])
     logger = logging.getLogger(__name__)
+    logger.info("LogosUpdater %s (data folder: %s)", VERSION, data)
 
     # Optional: load a fresh image + FM/DAB DBs from a car package dir (--load DIR)
     if getattr(args, 'load', None):

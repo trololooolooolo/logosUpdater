@@ -5,6 +5,7 @@ body { font-family: sans-serif; background: #1e1e1e; color: #e0e0e0; margin: 0; 
 .title-row { display: flex; align-items: center; gap: 12px; flex-wrap: nowrap; margin-bottom: 8px; min-width: 0; }
 .title-row > * { flex: 0 0 auto; }
 .title-row > .grow { flex: 1 1 0; }
+.app-ver { font-size: 12px; align-self: flex-end; margin-bottom: 4px; }
 .topbar h1 { margin: 0; font-size: 1.3em; }
 .grow { flex: 1 1 auto; }
 .muted { color: #9a9a9a; }
