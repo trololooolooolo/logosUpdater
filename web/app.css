@@ -212,6 +212,13 @@ body.has-logo-bg .style-card .ver-opt img { background: var(--logo-bg); }
 .chg-list a { font-weight: normal; }
 .chg-ok { padding: 12px; border-radius: 6px; background: #1f3a2a; color: #b9f0c6; }
 .chg-warn { color: #ffcf7a; }
+.prob-sec { border: 1px solid #6b5a2a; border-radius: 6px; padding: 4px 12px 8px; background: #2a2618; }
+.prob-sec h4 { color: #ffcf7a; }
+.prob-groups { max-height: 34vh; overflow: auto; }
+.prob-group { border: 1px solid #444; border-radius: 4px; margin: 6px 0; padding: 4px 8px; }
+.prob-group label { display: flex; align-items: center; gap: 8px; font-size: 0.9em; padding: 2px 0; cursor: pointer; }
+.prob-logo { width: 48px; height: 36px; object-fit: contain; background: var(--logo-bg, #000); flex: 0 0 auto; display: inline-block; }
+.prob-unr { display: block; margin-top: 8px; }
 .usb-basic { margin: 0 0 8px; color: #ccc; }
 .set-fields { display: grid; gap: 10px; }
 .set-fields:empty { display: none; }

@@ -277,6 +277,35 @@ class Workflow(unittest.TestCase):
         self.assertEqual(ch['logos']['added']['count'], 1)
         self.assertEqual(ch['logos']['added']['items'][0]['country'], 'E2-3')
 
+    def test_review_problems_and_fix(self):
+        """③ lists what the radio gets wrong (also from the car's files) and fixes it on request."""
+        self.assertEqual(self.req('/api/load_upload', *self.files())[0], 200)
+        c = sqlite3.connect(server.DB_FM)
+        c.executemany("INSERT INTO fm_station_logo VALUES (?,?,?,?,?)",
+                      [('E2', '3001', '1', '098500', 'ABC'),     # ours, same frequency + PI as Ford's row
+                       ('E2', '0301', '1', '099000', ''),        # ours, PI the radio never asks for
+                       ('E2', '3009', 'F', '090000', 'NOPE')])   # a logo file nobody has
+        c.commit()
+        c.close()
+        _, ch = self.req('/api/changes')
+        pr = ch['problems']
+        self.assertEqual((len(pr['ambiguous']), len(pr['unreachable']), pr['missing_count'], pr['count']), (1, 1, 1, 3), pr)
+        g = pr['ambiguous'][0]
+        self.assertEqual(g['rows'][0]['freq_mhz'], '98.5')
+        ford = next(x['rowid'] for x in g['rows'] if not x['own'])
+        self.assertEqual(self.req('/api/fix_problems', {'keep': {g['id']: 12345}})[0], 409)
+        self.assertEqual(self.req('/api/fix_problems', {'keep': [1]})[0], 400)
+        code, d = self.req('/api/fix_problems', {'keep': {g['id']: ford}, 'unreachable': True})
+        self.assertEqual((code, d['deleted']), (200, 2), d)
+        self.assertTrue(os.path.exists(f"{server.DB_FM}.bak-{d['backup']}"))
+        self.assertTrue(os.path.exists(f"{server.DB_DAB}.bak-{d['backup']}"))
+        c = sqlite3.connect(server.DB_FM)
+        left = sorted(r[0] for r in c.execute("SELECT ECC || STATION_ID FROM fm_station_logo"))
+        c.close()
+        self.assertEqual(left, ['E23001', 'E23002', 'E23009'])
+        _, ch = self.req('/api/changes')
+        self.assertEqual(ch['problems']['count'], 1, 'only the missing logo file is left (set a logo in the table)')
+
     def test_basic_usb_package_builds_fresh_image(self):
         import hashlib
         import zipfile

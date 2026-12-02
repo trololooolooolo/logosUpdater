@@ -92,7 +92,7 @@ def main(argv=None):
 def _run(args, cfg, config):
     report = {'version': VERSION, 'started': time.strftime('%Y-%m-%d %H:%M:%S'), 'loaded': None, 'update': None,
               'logo_changes': None, 'style': None, 'audit': None, 'build': None, 'package': None,
-              'checklist': None, 'result': None}
+              'checklist': None, 'set_problems': None, 'result': None}
 
     def done(code, result):
         report['result'] = result
@@ -206,6 +206,14 @@ def _run(args, cfg, config):
 
     # 5. build + package (only when the car would get something new)
     ch = server.changes_summary(limit=0)
+    pr = ch.get('problems') or {}
+    report['set_problems'] = {'ambiguous': len(pr.get('ambiguous', [])), 'unreachable': len(pr.get('unreachable', [])),
+                              'missing_logos': pr.get('missing_count', 0)}
+    if pr.get('count'):
+        # also what the car's own files brought: not this update's doing, so no stop - fix it in the app's ③
+        print(f"   ⚠ In the car: {report['set_problems']['ambiguous']} station(s) the radio cannot tell apart, "
+              f"{report['set_problems']['unreachable']} row(s) it never asks for, "
+              f"{report['set_problems']['missing_logos']} logo file(s) missing — see ③ Review changes in the app.")
     if ch.get('identical') and not args.force:
         return done(0, "Nothing changed against the loaded files — no package made (--force makes one anyway).")
     print("5. Building the image…", flush=True)

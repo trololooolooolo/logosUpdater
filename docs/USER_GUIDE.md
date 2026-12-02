@@ -320,6 +320,19 @@ with another logo, and logo files that are new, replaced or restyled. Click any 
 that station in the table. If it says *No changes*, the package would be the same as what you
 loaded. Then click **Next: ④ USB package**.
 
+**⚠ Problems in the car.** A yellow box at the top of ③ appears when the databases that go to the car
+hold something the radio gets wrong. Everything is checked, also what came from the car:
+- **Stations the radio cannot tell apart.** The radio looks up an FM logo by frequency and PI only (no
+  country). When two rows have the same frequency and PI, e.g. a Polish station and a foreign one from
+  Ford's data, it keeps the previous station's logo. Each such station shows both logos. Pick the row
+  to keep (yours by default).
+- **Your rows the radio never asks for** (e.g. a PI with a leading zero). They can be deleted.
+- **Logo files the package does not have.** Click the station and set its logo in the table.
+
+**Fix** deletes the rows you did not pick. It saves a copy of both databases first
+(`work/*.db.bak-<date>`). The deleted rows then show in ③ as deleted. Rows with the same problem that
+all come from Ford's data are left as they are.
+
 ### ④ USB package
 
 ![The "④ USB package" window](img/usb-en.png)

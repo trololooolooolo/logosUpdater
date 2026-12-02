@@ -27,6 +27,7 @@ import i18n
 import ford_db
 import sources
 import usb_package
+import audit
 import logo_style
 import logo_ai
 import logo_updates
@@ -525,10 +526,53 @@ def changes_summary(limit=300):
     out['logos'] = {name: {'count': len(v), 'items': [item(k) for k in v[:limit]]}
                     for name, v in (('added', added), ('replaced', replaced), ('styled', styled),
                                     ('absent', absent), ('undecided', rep['differs']))}
+    out['problems'] = set_problems(rep)
     n_rows = sum(len(v) for v in rows.values()) if have_orig else 0
     out['identical'] = have_orig and not n_rows and not (added or replaced or styled)
     out['total'] = n_rows + len(added) + len(replaced) + len(styled)
     return out
+
+
+def set_problems(rep=None, limit=300):
+    """audit.set_problems on the working DBs (also what came from the car): rows the radio cannot tell
+    apart, our rows it never asks for, logo files the package will not have. Each row gets the country
+    to open it in the table; `missing` is cut to `limit` files (`missing_count` = all)."""
+    if rep is None:
+        rep = usb_package.logo_report(IMG_ORIG, DB_FM, DB_DAB, LOGO_DIR, _choices(), CFG['paths']['styled_dir'])
+    pr = audit.set_problems(audit.snapshot(CFG), set(rep['absent']))
+    for g in pr['ambiguous'] + [{'rows': [x]} for x in pr['unreachable']] + pr['missing']:
+        for x in g['rows']:
+            x['country'] = f"{x['ecc']}-{x['pi'][:1]}"
+            x['freq_mhz'] = ford_db._mhz(x['freq']) if x['table'] == 'FM' and x['freq'].strip('0') else ''
+    pr['missing_count'] = len(pr['missing'])
+    pr['missing'] = pr['missing'][:limit]
+    pr['count'] = len(pr['ambiguous']) + len(pr['unreachable']) + pr['missing_count']
+    return pr
+
+
+def fix_problems(keep, unreachable):
+    """Delete the rows of the confirmed fix (audit.fix_plan on the problems as they are now), with a
+    copy of both DBs first (*.bak-<stamp>, listed by ① like any other backup)."""
+    plan = audit.fix_plan(set_problems(), keep, unreachable)
+    if not (plan['FM'] or plan['DAB']):
+        return {'status': 'ok', 'deleted': 0}
+    stamp = time.strftime('%Y%m%d-%H%M%S')
+    deleted = 0
+    for kind, db, table in (('FM', DB_FM, 'fm_station_logo'), ('DAB', DB_DAB, 'dab_station_logo')):
+        with sqlite3.connect(db) as src, sqlite3.connect(f"{db}.bak-{stamp}") as dst:
+            src.backup(dst)
+        src.close(); dst.close()
+        if not plan[kind]:
+            continue
+        conn = sqlite3.connect(db)
+        try:
+            for rowid in plan[kind]:
+                deleted += conn.execute(f"DELETE FROM {table} WHERE rowid=?", (rowid,)).rowcount
+            conn.commit()
+        finally:
+            conn.close()
+    logger.info("Fixed set problems: deleted %d row(s) (backup *.bak-%s)", deleted, stamp)
+    return {'status': 'ok', 'deleted': deleted, 'backup': stamp}
 
 
 CONFIG_PATH = 'config.yaml'
@@ -1298,9 +1342,10 @@ class StationViewerHandler(http.server.SimpleHTTPRequestHandler):
 
     # writes that touch the working DBs/logos outside handlers that already take SET_LOCK
     _LOCKED_POSTS = ('/api/upload_logo', '/api/copy_logo', '/api/fetch_remote_logo', '/api/delete_records',
-                     '/api/settings')
+                     '/api/settings', '/api/fix_problems')
     # not while a background update (which plans DB rowids and writes them minutes later) runs
     _NOT_DURING_UPDATE = ('/api/load_inputs', '/api/load_upload', '/api/delete_records', '/api/stations/import',
+                          '/api/fix_problems',
                           '/api/rebuild_image', '/api/usb_package',
                           # these write rows the update planned minutes ago (UPDATE ... WHERE rowid=?)
                           '/api/station', '/api/upload_logo', '/api/copy_logo', '/api/fetch_remote_logo',
@@ -1348,6 +1393,7 @@ class StationViewerHandler(http.server.SimpleHTTPRequestHandler):
         elif self.path == '/api/copy_logo': self.handle_copy_logo()
         elif self.path == '/api/fetch_remote_logo': self.handle_fetch_remote_logo()
         elif self.path == '/api/delete_records': self.handle_delete_records()
+        elif self.path == '/api/fix_problems': self.handle_fix_problems()
         elif self.path == '/api/station': self.handle_station()
         elif self.path == '/api/stations/import': self.handle_stations_import()
         elif self.path == '/api/rebuild_image': self.handle_rebuild_image()
@@ -1514,6 +1560,23 @@ class StationViewerHandler(http.server.SimpleHTTPRequestHandler):
             return self._edit_error(e)
         except Exception as e:
             logger.exception("handle_stations_import"); self.send_error(500, str(e))
+
+    def handle_fix_problems(self):
+        """③ "Fix": {"keep": {group id: rowid}, "unreachable": bool} -> the other rows of each group
+        (and our unreachable FM rows) are deleted. A group that changed since the review -> 409."""
+        try:
+            data = self._json_body()
+        except ValueError:
+            data = None
+        keep = data.get('keep') if isinstance(data, dict) else None
+        if keep is None and isinstance(data, dict):
+            keep = {}
+        if not isinstance(keep, dict) or not all(type(v) is int for v in keep.values()):
+            return self._send_json({'status': 'error', 'error': 'bad request'}, 400)
+        try:
+            return self._send_json(fix_problems(keep, bool(data.get('unreachable'))))
+        except ValueError:
+            return self._send_json({'status': 'error', 'error': tr('err.fix_stale')}, 409)
 
     def handle_delete_records(self):
         try:

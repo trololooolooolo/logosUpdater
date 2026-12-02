@@ -322,6 +322,19 @@ z innym logo oraz pliki logo nowe, podmienione albo w nowym stylu. Kliknij pozyc
 tej stacji w tabeli. Jeśli widzisz *Bez zmian*, paczka byłaby taka sama jak wczytane pliki. Potem
 kliknij **Dalej: ④ Paczka USB**.
 
+**⚠ Problemy w aucie.** Na górze okna ③ pojawia się żółta ramka, gdy bazy, które trafią do auta, mają
+coś, co radio zrobi źle. Sprawdzane jest wszystko, także to, co przyszło z auta:
+- **Stacje, których radio nie rozróżni.** Radio szuka logo FM tylko po częstotliwości i PI (bez kraju).
+  Gdy dwa wiersze mają tę samą częstotliwość i PI, np. polska stacja i zagraniczna stacja z danych
+  Forda, radio zostawia logo poprzedniej stacji. Przy każdej takiej stacji widać oba logo. Zaznacz
+  wiersz, który ma zostać (domyślnie Twój).
+- **Twoje wiersze, o które radio nigdy nie pyta** (np. PI z zerem z przodu). Można je usunąć.
+- **Pliki logo, których paczka nie ma.** Kliknij stację i ustaw jej logo w tabeli.
+
+**Popraw** usuwa niewybrane wiersze. Najpierw zapisuje kopię obu baz (`work/*.db.bak-<data>`).
+Usunięte wiersze widać potem w ③ jako usunięte. Wiersze, które mają ten sam problem, ale pochodzą
+w całości z danych Forda, aplikacja zostawia bez zmian.
+
 ### ④ Paczka USB
 
 ![Okno „④ Paczka USB”](img/usb-pl.png)

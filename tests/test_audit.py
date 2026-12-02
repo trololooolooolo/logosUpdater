@@ -143,5 +143,34 @@ class CliRefuses(tau.AutoUpdate):
     test_bad_load_dir = None
 
 
+
+class SetProblems(unittest.TestCase):
+    """③ "Problems in the car": also what came with the car's files; Ford-only groups are left alone."""
+
+    def test_groups_keep_and_fix(self):
+        s = snap({1: ('E3', '3101', 'F', '098100', 'TURK'),           # Ford's row of a foreign station
+                  2: ('E2', '3101', '1', '098100', 'PL'),             # ours: same frequency + PI text
+                  3: ('E2', '3002', 'F', '089300', 'A'), 4: ('E2', '3002', 'F', '089300', 'B'),  # Ford only
+                  5: ('E2', '0301', '1', '099000', 'X'),              # ours, PI with a leading zero
+                  6: ('E2', '3005', 'F', '090000', 'GONE')},
+                 {7: ('E2', '3A01', 'D', '000000', 'D1'), 8: ('E2', '3A01', '2', '0', 'D2')})
+        pr = audit.set_problems(s, {'E2/GONE.PNG'})
+        self.assertEqual([g['id'] for g in pr['ambiguous']], ['DAB|E2|3A01', 'FM|098100|3101'])
+        fm = pr['ambiguous'][1]
+        self.assertEqual(fm['keep'], 2, 'ours with a logo file stays by default')
+        self.assertEqual([x['rowid'] for x in pr['unreachable']], [5])
+        self.assertEqual([(m['key'], [x['rowid'] for x in m['rows']]) for m in pr['missing']], [('E2/GONE.PNG', [6])])
+        plan = audit.fix_plan(pr, {g['id']: g['keep'] for g in pr['ambiguous']}, True)
+        self.assertEqual((sorted(plan['FM']), plan['DAB']), ([1, 5], [7]))
+        self.assertEqual(audit.fix_plan(pr, {'FM|098100|3101': 1}, False), {'FM': [2], 'DAB': []})
+        with self.assertRaises(ValueError):          # a row of another group / a group no longer reported
+            audit.fix_plan(pr, {'FM|098100|3101': 3}, False)
+        with self.assertRaises(ValueError):
+            audit.fix_plan(pr, {'FM|089300|3002': 3}, False)
+
+    def test_keep_prefers_a_row_with_a_file(self):
+        s = snap({1: ('E2', '3101', '1', '098100', 'NOFILE'), 2: ('E3', '3101', 'F', '098100', 'OK')})
+        self.assertEqual(audit.set_problems(s, {'E2/NOFILE.PNG'})['ambiguous'][0]['keep'], 2)
+
 if __name__ == '__main__':
     unittest.main()

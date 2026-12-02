@@ -4,4 +4,4 @@ Windows file properties and sent in the User-Agent.
 Bump it when tagging a release; the release workflow also sets it from the tag (vX.Y.Z), so a
 ready-made file always carries the version of its tag.
 """
-VERSION = '0.12.1'
+VERSION = '0.12.2'

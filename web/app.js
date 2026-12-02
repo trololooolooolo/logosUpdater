@@ -1329,6 +1329,7 @@ async function openChanges() {
         markStep(3);
         const body=document.getElementById('changesBody'); let h='';
         if(d.identical) h+=`<p class="chg-ok">${_esc(T['chg.identical'])}</p>`;
+        h+=problemsHtml(d.problems);
         const link=(country, q, text)=>country ? `<a href="#" data-c="${_esc(country)}" data-q="${_esc(q)}">${_esc(text)}</a>` : _esc(text);
         const list=(sec, fmt)=>`<ul class="chg-list">${sec.items.map(fmt).join('')}${sec.count>sec.items.length?`<li>${_esc(tr('chg.more', {n:sec.count-sec.items.length}))}</li>`:''}</ul>`;
         const rowTxt=it=>`${it.type} ${it.ecc} ${it.pi}${it.freq?' · '+it.freq+' MHz':''}${it.logo?' · '+it.logo:''}`;
@@ -1350,11 +1351,62 @@ async function openChanges() {
             });
             h+='</section>';
         }
-        if(L.absent.count) h+=`<p class="chg-warn">${_esc(tr('chg.l_absent', {n:L.absent.count}))}</p>`+list(L.absent, it=>`<li>${link(it.country, it.q, it.key)}</li>`);
         if(L.undecided.count) h+=`<p class="small muted">${_esc(tr('chg.l_undecided', {n:L.undecided.count}))}</p>`;
         body.innerHTML=h;
         body.querySelectorAll('a[data-c]').forEach(a=>a.onclick=e=>{ e.preventDefault(); showInTable(a.dataset.c, a.dataset.q); });
+        const fb=document.getElementById('probFix'); if(fb) fb.onclick=()=>fixProblems(d.problems);
         document.getElementById('changesModal').style.display='flex';
+    } catch(e) { setBusy(false); toast(T['err.prefix']+e,'err'); }
+}
+// ③ "Problems in the car": rows the radio cannot tell apart (pick the one to keep), our rows it never
+// asks for, logo files the package lacks - also those that came with the car's files.
+function problemsHtml(P) {
+    if(!P || !P.count) return '';
+    const v=UI_CFG.img_ver_logos||'';
+    const rowLine=x=>{
+        const who=x.own ? T['prob.own'] : T['prob.ford'];
+        const img=x.logo ? `<img class="prob-logo" src="/logos/${_esc(x.ecc)}/${_esc(x.logo.replace(/\.PNG$/i,''))}.PNG?v=${_esc(v)}" alt="" onerror="this.style.visibility='hidden'">` : '<span class="prob-logo"></span>';
+        return `${img}<span>${_esc(x.table)} ${_esc(x.ecc)} ${_esc(x.pi)}${x.freq_mhz?' · '+_esc(x.freq_mhz)+' MHz':''} · ${_esc(x.logo||'—')} <span class="muted">(${_esc(who)}${x.logo&&!x.logo_ok?', '+_esc(T['prob.no_file']):''})</span></span>`;
+    };
+    const link=(x, text)=>`<a href="#" data-c="${_esc(x.country)}" data-q="${_esc(x.pi)}">${_esc(text)}</a>`;
+    let h=`<section class="chg-sec prob-sec"><h4>${_esc(tr('prob.h', {n:P.count}))}</h4><p class="small">${_esc(T['prob.intro'])}</p>`;
+    if(P.ambiguous.length) {
+        h+=`<b>${_esc(tr('prob.ambiguous', {n:P.ambiguous.length}))}</b><p class="small muted">${_esc(T['prob.ambiguous_help'])}</p><div class="prob-groups">`;
+        P.ambiguous.forEach((g,i)=>{
+            const r0=g.rows[0], what=r0.table==='FM' ? `FM ${r0.freq_mhz} MHz · PI ${r0.pi}` : `DAB ${r0.ecc} · PI ${r0.pi}`;
+            h+=`<fieldset class="prob-group"><legend>${link(r0, what)}</legend>`+g.rows.map(x=>
+                `<label><input type="radio" name="probg${i}" value="${x.rowid}" data-g="${_esc(g.id)}"${x.rowid===g.keep?' checked':''}> ${rowLine(x)}</label>`).join('')+`</fieldset>`;
+        });
+        h+='</div>';
+    }
+    if(P.unreachable.length) {
+        h+=`<label class="prob-unr"><input type="checkbox" id="probUnr" checked> <b>${_esc(tr('prob.unreachable', {n:P.unreachable.length}))}</b></label>`+
+           `<ul class="chg-list">${P.unreachable.map(x=>`<li>${link(x, `${x.ecc} ${x.pi} · ${x.freq_mhz||x.freq} MHz · ${x.logo||'—'}`)}</li>`).join('')}</ul>`;
+    }
+    if(P.ambiguous.length || P.unreachable.length)
+        h+=`<p><button id="probFix">${_esc(T['prob.fix_btn'])}</button> <span class="small muted">${_esc(T['prob.fix_note'])}</span></p>`;
+    if(P.missing_count) {
+        h+=`<b class="chg-warn">${_esc(tr('prob.missing', {n:P.missing_count}))}</b><p class="small muted">${_esc(T['prob.missing_help'])}</p>`+
+           `<ul class="chg-list">${P.missing.map(m=>`<li>${_esc(m.key)}: ${m.rows.map(x=>link(x, `${x.table} ${x.pi}${x.freq_mhz?' '+x.freq_mhz+' MHz':''}`)).join(', ')}${m.rows.some(x=>!x.own)?` <span class="muted">(${_esc(T['prob.ford'])})</span>`:''}</li>`).join('')}`+
+           `${P.missing_count>P.missing.length?`<li>${_esc(tr('chg.more', {n:P.missing_count-P.missing.length}))}</li>`:''}</ul>`;
+    }
+    return h+'</section>';
+}
+async function fixProblems(P) {
+    const keep={}; let n=0;
+    document.querySelectorAll('#changesBody input[type=radio][data-g]:checked').forEach(r=>{ keep[r.dataset.g]=parseInt(r.value); });
+    P.ambiguous.forEach(g=>{ n+=g.rows.length-1; });
+    const unr=!!(document.getElementById('probUnr')||{}).checked;
+    if(unr) n+=P.unreachable.length;
+    if(!n) return;
+    if(!await confirmDialog(tr('prob.fix_confirm', {n}))) return;
+    setBusy(true);
+    try {
+        const d=await (await fetch('/api/fix_problems', {method:'POST', body:JSON.stringify({keep, unreachable:unr})})).json();
+        setBusy(false);
+        if(d.status!=='ok') return toast(T['err.prefix']+(d.error||JSON.stringify(d)),'err');
+        toast(tr('prob.fixed', {n:d.deleted}),'ok');
+        setTimeout(()=>location.reload(), 900);      // the table still shows the deleted rows
     } catch(e) { setBusy(false); toast(T['err.prefix']+e,'err'); }
 }
 function closeChanges() { document.getElementById('changesModal').style.display='none'; }

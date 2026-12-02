@@ -161,3 +161,78 @@ def summary(probs, limit=5):
                        for p in ps[:limit])
         out.append(f"{rule}: {len(ps)} (e.g. {ex})")
     return out
+
+
+OWN_TYPES = ("1", "2")      # rows LogosUpdater writes; Ford's are 'F' (FM) / 'D' (DAB)
+
+
+def logo_key(ecc, logo):
+    """"E2/NAME.PNG" for a row's LOGO_FILENAME (stored with or without .PNG); "" for no logo."""
+    if not logo:
+        return ""
+    return f"{ecc}/{logo if logo.endswith('.PNG') else logo + '.PNG'}"
+
+
+def set_problems(snap, missing):
+    """What the radio will get wrong with these DBs, whoever made the rows (also the car's own files):
+    shown in "③ Review changes" with an offer to fix. `missing` = logo keys ("E2/NAME.PNG") the
+    package image will not have.
+
+    ambiguous    groups the radio cannot tell apart (FM: same FREQUENCY + PI text; DAB: same ECC + PI
+                 with different logos) that hold at least one of our rows - groups of Ford rows only are
+                 Ford's data (468 FM rows in 03) and stay as they are. Each group: id, rows, keep = the
+                 row a fix keeps by default (ours with a logo file, else any with one, else the first).
+    unreachable  our FM rows the radio never asks for (PI with a leading zero, odd frequency text).
+    missing      logo files rows point to that the package will not have (the car shows no logo).
+    """
+    def row(kind, rowid, r):
+        ecc, pi, typ, freq, logo = r
+        key = logo_key(ecc, logo)
+        return {"table": kind, "rowid": rowid, "ecc": ecc, "pi": pi, "type": typ, "freq": freq,
+                "logo": logo, "own": typ in OWN_TYPES, "logo_ok": bool(logo) and key not in missing}
+
+    fm_state, _ = car_lookup(snap)
+    groups = {}
+    for rowid, st in fm_state.items():
+        r = snap["FM"][rowid]
+        if st == "not_unique":
+            groups.setdefault(f"FM|{r[3]}|{r[1]}", []).append(row("FM", rowid, r))
+    by_dab = {}
+    for rowid, r in snap.get("DAB", {}).items():
+        by_dab.setdefault((r[0], r[1]), []).append(row("DAB", rowid, r))
+    for (ecc, pi), rows in by_dab.items():
+        if len({x["logo"] for x in rows}) > 1:
+            groups[f"DAB|{ecc}|{pi}"] = rows
+    ambiguous = []
+    for gid, rows in sorted(groups.items()):
+        if not any(x["own"] for x in rows):
+            continue
+        rows.sort(key=lambda x: x["rowid"])
+        keep = next((x for x in rows if x["own"] and x["logo_ok"]), None) \
+            or next((x for x in rows if x["logo_ok"]), None) or rows[0]
+        ambiguous.append({"id": gid, "rows": rows, "keep": keep["rowid"]})
+    unreachable = [row("FM", rowid, snap["FM"][rowid]) for rowid, st in sorted(fm_state.items())
+                   if st == "unreachable" and snap["FM"][rowid][2] in OWN_TYPES]
+    miss = {}
+    for kind in ("FM", "DAB"):
+        for rowid, r in snap.get(kind, {}).items():
+            if r[4] and logo_key(r[0], r[4]) in missing:
+                miss.setdefault(logo_key(r[0], r[4]), []).append(row(kind, rowid, r))
+    return {"ambiguous": ambiguous, "unreachable": unreachable,
+            "missing": [{"key": k, "rows": v} for k, v in sorted(miss.items())]}
+
+
+def fix_plan(problems, keep, unreachable):
+    """Rows to delete for a fix the user confirmed: {"FM": [rowid], "DAB": [rowid]}.
+    keep = {group id: rowid to keep} - only groups still reported, the kept row must be in the group
+    (so a group never loses all its rows); unreachable = delete our unreachable FM rows."""
+    out = {"FM": [], "DAB": []}
+    by_id = {g["id"]: g for g in problems["ambiguous"]}
+    for gid, rowid in (keep or {}).items():
+        g = by_id.get(gid)
+        if not g or rowid not in {x["rowid"] for x in g["rows"]}:
+            raise ValueError(f"stale group {gid}")
+        out[g["rows"][0]["table"]].extend(x["rowid"] for x in g["rows"] if x["rowid"] != rowid)
+    if unreachable:
+        out["FM"].extend(x["rowid"] for x in problems["unreachable"])
+    return out
