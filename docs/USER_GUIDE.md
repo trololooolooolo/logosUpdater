@@ -462,7 +462,8 @@ them; that needs other FMods tools.
    [Copy the .zip to the stick](#copy-the-zip-to-the-stick)).
 2. In the car: switch the ignition on — best with the engine running.
 3. Plug in the stick. The installation starts by itself and shows progress on the screen.
-4. The script checks the files on the stick **before** it changes anything. It compares each file
+4. The script first checks that there is enough free space (on the stick for the backup, in the car for
+   the new image), then the files on the stick — **before** it changes anything. It compares each file
    with the size (and, when the car supports it, the checksum) written down when the package was
    made. A missing, damaged or half-copied file stops the install, and the car is not changed.
 5. Then it makes the backup on the stick (see [How to undo](#how-to-undo)). Only after that does it
@@ -474,6 +475,12 @@ them; that needs other FMods tools.
    stick out. The radio restarts.
 8. Check your logos. Then copy `SyncMyMod/backup/` to your computer (see [How to undo](#how-to-undo)).
 
+The first install takes about 10–20 minutes, most of it reading the image; the screen can stay on one
+message for several minutes. Keep the ignition on and leave the stick in until "Installation completed".
+If the install was interrupted, or the radio shows no logos after it, plug the same stick in again: the
+install starts over. If nothing happens within a minute after you plug
+the stick in, pull it out and plug it in again. Longer messages are shown in parts, one after another.
+
 Messages you may see:
 
 | On the screen | Meaning |
@@ -481,14 +488,18 @@ Messages you may see:
 | *FMods Tools not found. Installation aborted.* | FMods Tools is not installed on the car. Nothing was changed. |
 | *FMods Tools 2.9 or higher is required…* | Update FMods Tools. Nothing was changed. |
 | *Missing … on USB. Nothing was changed.* | A package file is not on the stick. Copy the package to the stick again. |
-| *File … on USB is damaged or incomplete (copy it again). Nothing was changed.* | A file on the stick differs from the one in the package (copy not finished, or a faulty stick). Copy the package to the stick again; if it happens again, use another stick. |
+| *… on USB is damaged or incomplete. Nothing was changed.* | A file on the stick differs from the one in the package (copy not finished, or a faulty stick). Copy the package to the stick again; if it happens again, use another stick. |
+| *Not enough space on the stick for the backup. Nothing was changed.* | The second message says how many MB are missing. Free them (or use a bigger stick) and plug it in again. |
+| *Not enough memory in the car for the new image. Nothing was changed.* | Even without the old image the new one does not fit in the car's image partition (`/fs/images`). The second message says how many MB are missing: remove some mods or map data first. |
+| *Little memory in the car: replacing the old image. Do NOT pull the stick.* | There is no room for a second image, so the old one is overwritten directly (its backup was checked first). **Do not pull the stick or switch the ignition off.** If it was interrupted, plug the same stick in again: the install starts over. |
+| *Little memory in the car and the backup on USB cannot be verified.* | The old image would have to be overwritten, but the backup on the stick is damaged, or it was made by an older version and the car's image has changed since. Move `SyncMyMod/backup/` to your computer and plug the stick in again: a new backup is made. Nothing was changed. |
+| *No … in the car and no SyncMyMod/backup on the stick.* | An earlier install was interrupted. Use the stick with this car's backup, or copy your `backup/` from the computer into `SyncMyMod/` on the stick. |
 | *Backup already on USB (SyncMyMod/backup) - kept.* | All is fine. The backup from an earlier install stays as it is. |
-| *Backup to USB failed (stick full?). Nothing was changed. Free space on the stick and try again.* | The backup could not be written. The car keeps its files. Free space on the stick (or use a bigger one) and plug it in again. |
-| *SyncMyMod/backup is incomplete (…). Copy the folder to a computer, delete it from the stick and try again. Nothing was changed.* | The backup on the stick is missing a file or a file is empty. Copy the folder to your computer to keep what is there. Then delete it from the stick and plug the stick in again. |
-| *Install failed (…). The car files were not changed.* | Something went wrong before any car file was replaced. The car is as before. Plug the stick in again; if it happens again, make the package again. |
-| *Install failed (copying station_logos.img). The car files were not changed.* | Often: the radio has not enough free space for the new image. It copies the new image next to the old one before swapping them, so its image partition (`/fs/images`) needs about one image size free (~200 MB). Large navigation map updates can fill it. Nothing was changed. See [FAQ](#faq): *Install failed while copying station_logos.img*. |
-| *Install failed (…). The original files were restored from SyncMyMod/backup.* | A file could not be replaced. The files already replaced were put back from the backup, so the car is as before. Try again; if it happens again, make the package again or use another stick. |
-| *Install failed (…) and restoring the original files also failed. Restore them from SyncMyMod/backup on the stick as described in SyncMyMod/README_USB.txt.* | The car may be left with some new and some old files. Keep the stick as it is (do not delete `SyncMyMod/backup/`) and follow [How to undo](#how-to-undo) to install the backed-up files. |
+| *Backup to USB failed (stick full?). Nothing was changed.* | The backup could not be written. The car keeps its files. Free space on the stick (or use another one) and plug it in again. |
+| *SyncMyMod/backup is incomplete (…). Nothing was changed.* | The backup on the stick is missing a file or a file is empty. Copy the folder to your computer to keep what is there. Then delete it from the stick and plug the stick in again. |
+| *Install failed (…).* then *The car files were not changed.* | Something went wrong before any car file was replaced. The car is as before. Plug the stick in again; if it happens again, make the package again. |
+| *Install failed (…).* then *The original files were restored from SyncMyMod/backup.* | A file could not be replaced. The files already replaced were put back from the backup, so the car is as before. Try again; if it happens again, make the package again or use another stick. |
+| *Install failed (…).* then *Restoring the original files also failed. Keep SyncMyMod/backup!* | The car may be left with some new and some old files, or without logos. Keep the stick as it is and plug it in again to retry, or follow [How to undo](#how-to-undo) to install the backed-up files. |
 
 ## Advanced mode
 
@@ -581,16 +592,14 @@ Remove style**. The undo option in ④ ignores them (see [How to undo](#how-to-u
 
 **Install failed while copying station_logos.img**
 
-The screen says *"Install failed (copying station_logos.img). The car files were not changed."*
-The car is as before: the old image is still in place. The usual reason is that the radio's image
-partition (`/fs/images`) has no room for the new image next to the old one: the script copies the
-new image there first and swaps it in only after the copy was checked, so for a moment both are
-there. That needs about one image size free (~200 MB). On units with large navigation maps
-(for example after a map update) that space may be missing.
-- Plug the stick in once more: a one-off copy error goes away.
-- If it fails again, the partition is probably full. LogosUpdater cannot free space on the radio.
-  Ask in the FMods / Ford SYNC modding community how to free space on `/fs/images` for your unit
-  (for example by removing leftovers of earlier updates) before you try again.
+The screen shows *"Install failed (copying station_logos.img)."* and what happened to the car's files
+(not changed, or restored from the backup). Plug the stick in once more: a one-off copy error goes away.
+
+The radio's image partition (`/fs/images`) is often nearly full. The script checks that first. When
+there is no room for the new image next to the old one (~200 MB), it overwrites the old image directly,
+after checking its backup on the stick. *"Not enough memory in the car…"* means the new image does not
+fit even then: ask in the FMods / Ford SYNC modding community how to free space on `/fs/images` for
+your unit (for example by removing leftovers of earlier updates).
 
 **The app doesn't see my USB stick.**
 - The stick must be plugged into the computer that runs LogosUpdater. Click **Refresh**.

@@ -19,7 +19,8 @@ USB first (size and, where the car has `cksum`, the POSIX CRC baked in at packag
 time), backs up the car's current image + DBs to SyncMyMod/backup/ on the
 stick (once, verified) and the DBs to *.db.ori (once, so the Ford originals survive
 repeated installs), then swaps in the new files one by one: copy to <file>.new,
-verify, rename. If a step fails, the files already replaced are restored from the
+verify, rename (a car without room for a second image: the old image is overwritten in
+place, after its backup was verified). If a step fails, the files already replaced are restored from the
 backup the same way.
 
 CLI:
@@ -80,9 +81,29 @@ progress() { echo "PROGRESS ${1}" > "$DISPLAY"; }
 popup()    { echo "${1}" > "$POPUP"; utserviceutility popup "$POPUP"; }
 fsize()    { ls -l "${1}" 2>/dev/null | awk '{print $5}'; }
 
+# Shows the messages in turn until the stick is pulled, then reboots. The status line of
+# instutility holds about 85 characters and does not wrap: longer texts are split.
+# Every message is shown at least once for a few seconds, also when the stick is already gone
+# (pulled during the install): the reboot must not hide "plug the stick in again".
 waitForUsbRemoval() {
-    [ -n "${LU_NO_WAIT:-}" ] && exit 0
-    while [ -e "${USB}" ]; do sleep 1; done
+    if [ -n "${LU_NO_WAIT:-}" ]; then
+        for m in "$@"; do output "$m" 1; done
+        exit 0
+    fi
+    if [ $# -eq 1 ]; then
+        output "$1" 1
+        [ -e "${USB}" ] || sleep 4
+    else
+        for m in "$@"; do output "$m" 5; done
+    fi
+    while [ -e "${USB}" ]; do
+        if [ $# -lt 2 ]; then sleep 1; continue; fi
+        for m in "$@"; do
+            output "$m" 1
+            i=0
+            while [ $i -lt 5 ] && [ -e "${USB}" ]; do sleep 1; i=$((i + 1)); done
+        done
+    done
     output "REBOOT" 3
     exit 0
 }
@@ -105,52 +126,117 @@ expected() {
 }
 
 # cksum is used only if it exists AND computes the POSIX CRC (self-test on a known string);
-# otherwise files are checked by size alone.
+# otherwise files are checked by size alone. Read through dd with 1 MB blocks where that works:
+# cksum's own small reads take 3 times as long from a USB stick.
+CRC_TEST="__CRC_SELFTEST__"
 HAVE_CKSUM=0
-if command -v cksum >/dev/null 2>&1 && \
-        [ "$(echo LogosUpdater | cksum 2>/dev/null | awk '{print $1}')" = "__CRC_SELFTEST__" ]; then
-    HAVE_CKSUM=1
+HAVE_DD=0
+if command -v cksum >/dev/null 2>&1; then
+    [ "$(echo LogosUpdater | cksum 2>/dev/null | awk '{print $1}')" = "$CRC_TEST" ] && HAVE_CKSUM=1
+    [ "$(echo LogosUpdater | dd bs=1024k 2>/dev/null | cksum 2>/dev/null | awk '{print $1}')" = "$CRC_TEST" ] && HAVE_DD=1
 fi
-crc() { cksum < "${1}" 2>/dev/null | awk '{print $1}'; }
-
-# matches_expected PATH NAME: PATH has the packaged size (and CRC) of payload file NAME
-matches_expected() {
-    set -- "$1" $(expected "$2")
-    [ -n "$2" ] && [ "$(fsize "$1")" = "$2" ] || return 1
-    [ "$HAVE_CKSUM" = 1 ] || return 0
-    [ "$(crc "$1")" = "$3" ]
+crc() {
+    if [ "$HAVE_DD" = 1 ]; then
+        dd if="${1}" bs=1024k 2>/dev/null | cksum 2>/dev/null | awk '{print $1}'
+    else
+        cksum < "${1}" 2>/dev/null | awk '{print $1}'
+    fi
 }
 
-# same_file A B: same size (and CRC) - used when restoring from the backup
-same_file() {
-    sa=$(fsize "$1")
-    [ -n "$sa" ] && [ "$sa" = "$(fsize "$2")" ] || return 1
-    [ "$HAVE_CKSUM" = 1 ] || return 0
-    [ "$(crc "$1")" = "$(crc "$2")" ]
+# A signature is "SIZE CRC" ("SIZE -" without cksum). Reading the image takes minutes, so each
+# file is read once and its signature is passed on.
+sig() {
+    sg=$(fsize "$1")
+    [ -n "$sg" ] || return 1
+    if [ "$HAVE_CKSUM" = 1 ]; then echo "$sg $(crc "$1")"; else echo "$sg -"; fi
+}
+expected_sig() {
+    set -- $(expected "$1")
+    if [ "$HAVE_CKSUM" = 1 ]; then echo "$1 $2"; else echo "$1 -"; fi
 }
 
-# payload_ok PATH NAME: PATH is either the packaged payload NAME, or an exact copy of
+# recorded_sig NAME: signature of backup/NAME noted when that backup was made and checked;
+# empty if there is none or the file has another size now
+recorded_sig() {
+    rs=$(awk -v n="$1" '$1 == n { print $2 " " $3; exit }' "${BACKUP_DIR}/CHECKSUMS.txt" 2>/dev/null)
+    [ -n "$rs" ] && [ "${rs%% *}" = "$(fsize "${BACKUP_DIR}/$1")" ] || return 1
+    if [ "$HAVE_CKSUM" = 1 ]; then
+        [ "${rs#* }" != "-" ] && echo "$rs"
+    else
+        echo "${rs%% *} -"
+    fi
+}
+backup_sig() { recorded_sig "$1" || sig "${BACKUP_DIR}/$1"; }
+
+# signature of the checked payload file NAME (what the car file must have after copying)
+set_want() {
+    case "$1" in
+        station_logos.img) WANT_IMG="$2" ;;
+        fm_station_logo.db) WANT_FM="$2" ;;
+        *) WANT_DAB="$2" ;;
+    esac
+}
+want() {
+    case "$1" in
+        station_logos.img) echo "$WANT_IMG" ;;
+        fm_station_logo.db) echo "$WANT_FM" ;;
+        *) echo "$WANT_DAB" ;;
+    esac
+}
+
+# payload_ok NAME: files/other/NAME is either the packaged file, or an exact copy of
 # SyncMyMod/backup/NAME (the manual undo in README_USB.txt: copy the backup files into
 # files/other/ and install again - that backup was verified against the car when it was made)
 payload_ok() {
-    matches_expected "$1" "$2" && return 0
-    [ -s "${BACKUP_DIR}/$2" ] && same_file "$1" "${BACKUP_DIR}/$2"
+    pe=$(expected_sig "$1")
+    pz=$(fsize "${OTHER_DIR}/$1")
+    [ "$pz" = "${pe%% *}" ] || [ "$pz" = "$(fsize "${BACKUP_DIR}/$1")" ] || return 1
+    ps=$(sig "${OTHER_DIR}/$1")
+    if [ "$ps" != "$pe" ]; then
+        [ -s "${BACKUP_DIR}/$1" ] && [ "$ps" = "$(backup_sig "$1")" ] || return 1
+    fi
+    set_want "$1" "$ps"
 }
 
-# put_file SRC DEST [NAME]: copy SRC to DEST.new, verify it (against payload NAME, or against SRC),
-# then rename over DEST. DEST is either the old or the complete new file, never a partial one.
+# put_file SRC DEST SIG: copy SRC to DEST.new, check its signature, then rename over DEST.
+# DEST is either the old or the complete new file, never a partial one.
 put_file() {
     rm -f "${2}.new"
-    if cp "$1" "${2}.new"; then
-        if [ -n "${3:-}" ]; then
-            payload_ok "${2}.new" "$3" && mv -f "${2}.new" "$2" && return 0
-        else
-            same_file "$1" "${2}.new" && mv -f "${2}.new" "$2" && return 0
-        fi
+    if cp "$1" "${2}.new" && [ "$(sig "${2}.new")" = "$3" ] && mv -f "${2}.new" "$2"; then
+        return 0
     fi
     rm -f "${2}.new"
     return 1
 }
+
+# put_in_place SRC DEST SIG: for a car without room for a second image. DEST is emptied and
+# written again, so until this ends the only good copy is on the stick. Emptied, not deleted:
+# a deleted file keeps its blocks while a driver still has it open. The file system gives the
+# blocks back with a delay, hence the wait.
+put_in_place() {
+    for try in 1 2; do
+        [ -s "$1" ] || break
+        cat /dev/null > "$2" || break
+        sync
+        i=0
+        while [ $i -lt 60 ]; do
+            fk=$(free_kb "${2%/*}")
+            [ -n "$fk" ] && [ "$fk" -ge $((${3%% *} / 1024 + 1024)) ] && break
+            sleep 1
+            i=$((i + 1))
+        done
+        cp "$1" "$2" && [ "$(sig "$2")" = "$3" ] && return 0
+    done
+    rm -f "$2"          # a partial image is worse than none
+    return 1
+}
+
+# free_kb DIR: free KB on the file system of DIR (the number before "NN%"); empty if unknown
+free_kb() {
+    df -k "$1" 2>/dev/null | awk '{ for (i = 2; i <= NF; i++) if ($i ~ /^[0-9]+%$/ && $(i-1) ~ /^[0-9]+$/) v = $(i-1) }
+        END { if (v != "") print v }'
+}
+size_kb() { sk=$(fsize "$1"); echo $((${sk:-0} / 1024 + 1)); }
 
 # --- FMods Tools present? -------------------------------------------------------
 if ! grep -q "${MODTOOLS}" "${R}/fs/rwdata/dev/mods_tools.txt" 2>/dev/null; then
@@ -172,49 +258,98 @@ sleep 2 # instutility needs a moment before it accepts status lines
 
 output "DEV ${FANCYNAME} ${VERSION}" 2
 
-# --- check the USB payload BEFORE touching the car -----------------------------
-progress 5
-output "Checking files on USB..." 1
+# --- quick checks first (seconds): files there? room for the backup and the image? ------
+progress 2
+output "Checking free space..." 1
 for f in $FILES; do
-    if [ ! -s "${OTHER_DIR}/${f}" ]; then
-        output "Missing ${f} on USB. Nothing was changed." 5
-        waitForUsbRemoval
+    [ -s "${OTHER_DIR}/${f}" ] || waitForUsbRemoval "Missing ${f} on USB. Nothing was changed."
+done
+HAVE_BACKUP=0
+if [ -e "${BACKUP_DIR}" ]; then
+    for f in $FILES; do
+        [ -s "${BACKUP_DIR}/${f}" ] || waitForUsbRemoval \
+            "SyncMyMod/backup is incomplete (${f}). Nothing was changed." \
+            "Copy the backup folder to a computer, delete it from the stick, try again."
+    done
+    HAVE_BACKUP=1
+else
+    need=1024
+    for f in $FILES; do
+        [ -s "$(carfile "$f")" ] || waitForUsbRemoval \
+            "No ${f} in the car and no SyncMyMod/backup on the stick." \
+            "Use the stick that has the backup of this car. Nothing was changed."
+        need=$((need + $(size_kb "$(carfile "$f")")))
+    done
+    have=$(free_kb "$USB")
+    if [ -n "$have" ] && [ "$have" -lt "$need" ]; then
+        waitForUsbRemoval "Not enough space on the stick for the backup. Nothing was changed." \
+            "Free $(((need - have) / 1024 + 1)) MB more on the stick and try again."
     fi
-    if ! payload_ok "${OTHER_DIR}/${f}" "$f"; then
-        output "File ${f} on USB is damaged or incomplete (copy it again). Nothing was changed." 8
-        waitForUsbRemoval
+fi
+
+# Room for the new image next to the old one? If not: LOW_SPACE=1 = overwrite the old one, which
+# needs a good backup on the stick. A .new file left by an interrupted install counts as free.
+LOW_SPACE=0
+CAR_IMG="${IMG_DIR}/station_logos.img"
+need=$(($(size_kb "${OTHER_DIR}/station_logos.img") + 2048))
+have=$(free_kb "$IMG_DIR")
+if [ -n "$have" ]; then
+    [ ! -e "${CAR_IMG}.new" ] || have=$((have + $(size_kb "${CAR_IMG}.new")))
+    if [ "$have" -lt "$need" ]; then
+        have=$((have + $(size_kb "$CAR_IMG")))
+        if [ "$have" -lt "$need" ]; then
+            waitForUsbRemoval "Not enough memory in the car for the new image. Nothing was changed." \
+                "Free $(((need - have) / 1024 + 1)) MB more in /fs/images (remove some mods) and try again."
+        fi
+        LOW_SPACE=1
     fi
+fi
+
+# --- check the USB payload BEFORE touching the car -----------------------------
+for f in $FILES; do
+    progress 5
+    output "Checking ${f} on USB (can take minutes)..." 1
+    payload_ok "$f" || waitForUsbRemoval \
+        "${f} on USB is damaged or incomplete. Nothing was changed." \
+        "Copy the package to the stick again."
 done
 
 # --- backup of the car's files to the stick: BEFORE anything is changed -----------
 # Made once per stick and never overwritten. Each copy is checked against the car's
 # file; if the copy fails (stick full, write error) the install stops here and the car
 # keeps its files. Reading the car files needs no RW remount.
-progress 10
-if [ -e "${BACKUP_DIR}" ]; then
-    for f in $FILES; do
-        if [ ! -s "${BACKUP_DIR}/${f}" ]; then
-            output "SyncMyMod/backup is incomplete (${f}). Copy the folder to a computer, delete it from the stick and try again. Nothing was changed." 8
-            waitForUsbRemoval
-        fi
-    done
+progress 15
+if [ "$HAVE_BACKUP" = 1 ]; then
     output "Backup already on USB (SyncMyMod/backup) - kept." 1
+    if [ "$LOW_SPACE" = 1 ]; then
+        # the car's image is about to be overwritten: read the backup and make sure it is good
+        output "Checking the backup on USB (can take minutes)..." 1
+        ref=$(recorded_sig station_logos.img) || ref=$(sig "$CAR_IMG")
+        if [ -z "$ref" ] || [ "$(sig "${BACKUP_DIR}/station_logos.img")" != "$ref" ]; then
+            waitForUsbRemoval "Little memory in the car and the backup on USB cannot be verified." \
+                "Move SyncMyMod/backup to a computer and try again. Nothing was changed."
+        fi
+    fi
 else
-    output "Backing up current logos to USB (SyncMyMod/backup)..." 1
     BACKUP_OK=1
     mkdir -p "${BACKUP_DIR}" || BACKUP_OK=0
     for f in $FILES; do
         [ "$BACKUP_OK" = 1 ] || break
+        output "Backing up ${f} to USB (can take minutes)..." 1
         src=$(carfile "$f")
-        if ! cp "$src" "${BACKUP_DIR}/" || [ ! -s "${BACKUP_DIR}/${f}" ] \
-                || ! same_file "$src" "${BACKUP_DIR}/${f}"; then
+        if cp "$src" "${BACKUP_DIR}/" && [ -s "${BACKUP_DIR}/${f}" ] \
+                && [ "$(fsize "$src")" = "$(fsize "${BACKUP_DIR}/${f}")" ]; then
+            bs=$(sig "$src")
+            if [ "$HAVE_CKSUM" = 1 ] && [ "$bs" != "$(sig "${BACKUP_DIR}/${f}")" ]; then BACKUP_OK=0; fi
+            echo "${f} ${bs}" >> "${BACKUP_DIR}/CHECKSUMS.txt" || BACKUP_OK=0
+        else
             BACKUP_OK=0
         fi
     done
     if [ "$BACKUP_OK" != 1 ]; then
         rm -rf "${BACKUP_DIR}"      # an incomplete backup must not look like a good one later
-        output "Backup to USB failed (stick full?). Nothing was changed. Free space on the stick and try again." 8
-        waitForUsbRemoval
+        waitForUsbRemoval "Backup to USB failed (stick full?). Nothing was changed." \
+            "Free space on the stick (or use another one) and try again."
     fi
     {
         echo "LogosUpdater backup of the car's original files (made before the first install from this stick)."
@@ -228,53 +363,76 @@ else
     sync
 fi
 
-progress 15
+progress 30
 output "Setting RW permissions to FS..." 1
 remount_rw.sh
 sleep 1
 [ -e "${FM_DIR}/fm_station_logo.db.ori" ]   || cp "${FM_DIR}/fm_station_logo.db"   "${FM_DIR}/fm_station_logo.db.ori"
 [ -e "${DAB_DIR}/dab_station_logo.db.ori" ] || cp "${DAB_DIR}/dab_station_logo.db" "${DAB_DIR}/dab_station_logo.db.ori"
 
+restore_image() {
+    if [ "$LOW_SPACE" = 1 ]; then
+        put_in_place "${BACKUP_DIR}/station_logos.img" "$CAR_IMG" "$(backup_sig station_logos.img)"
+    else
+        put_file "${BACKUP_DIR}/station_logos.img" "$CAR_IMG" "$(backup_sig station_logos.img)"
+    fi
+}
+
 # On a failed step: put back every file already replaced (from SyncMyMod/backup, verified the
 # same way), make sure the image is there, switch back to read-only and tell the user.
+# No "progress 100" here: instutility draws a ":)" at 100%.
+IMG_TOUCHED=0
 REPLACED=""
 install_failed() {
     RESTORE_OK=1
+    [ -s "$CAR_IMG" ] || IMG_TOUCHED=1
+    if [ "$IMG_TOUCHED$REPLACED" != 0 ]; then
+        output "Install failed. Restoring the original files from USB..." 1
+    fi
     for f in $REPLACED; do
-        put_file "${BACKUP_DIR}/${f}" "$(carfile "$f")" || RESTORE_OK=0
+        put_file "${BACKUP_DIR}/${f}" "$(carfile "$f")" "$(backup_sig "$f")" || RESTORE_OK=0
     done
-    if [ ! -s "${IMG_DIR}/station_logos.img" ]; then
-        put_file "${BACKUP_DIR}/station_logos.img" "${IMG_DIR}/station_logos.img" || RESTORE_OK=0
+    if [ "$IMG_TOUCHED" = 1 ]; then
+        restore_image || RESTORE_OK=0
     fi
     remount_ro.sh
     sync; sync
-    progress 100
     if [ "$RESTORE_OK" != 1 ]; then
-        output "Install failed (${1}) and restoring the original files also failed. Restore them from SyncMyMod/backup on the stick as described in SyncMyMod/README_USB.txt." 10
-    elif [ -n "$REPLACED" ]; then
-        output "Install failed (${1}). The original files were restored from SyncMyMod/backup." 8
+        waitForUsbRemoval "Install failed (${1})." \
+            "Restoring the original files also failed. Keep SyncMyMod/backup!" \
+            "Plug the stick in again to retry, or see SyncMyMod/README_USB.txt."
+    elif [ "$IMG_TOUCHED$REPLACED" != 0 ]; then
+        waitForUsbRemoval "Install failed (${1})." \
+            "The original files were restored from SyncMyMod/backup."
     else
-        output "Install failed (${1}). The car files were not changed." 8
+        waitForUsbRemoval "Install failed (${1})." "The car files were not changed."
     fi
-    waitForUsbRemoval
 }
 
 # --- image ---------------------------------------------------------------------
-progress 30
+progress 35
 output "Unmounting FM/DAB logos partition..." 1
 umount -f "${LOGO_MNT}"
 
 progress 40
-output "Copying new FM/DAB .img file..." 1
-put_file "${OTHER_DIR}/station_logos.img" "${IMG_DIR}/station_logos.img" station_logos.img \
-    || install_failed "copying station_logos.img"
-REPLACED="station_logos.img"
+if [ "$LOW_SPACE" = 1 ]; then
+    output "Little memory in the car: replacing the old image. Do NOT pull the stick." 3
+    rm -f "${CAR_IMG}.new"
+    IMG_TOUCHED=1
+    put_in_place "${OTHER_DIR}/station_logos.img" "$CAR_IMG" "$(want station_logos.img)" \
+        || install_failed "copying station_logos.img"
+else
+    output "Copying new FM/DAB .img file (can take minutes)..." 1
+    put_file "${OTHER_DIR}/station_logos.img" "$CAR_IMG" "$(want station_logos.img)" \
+        || install_failed "copying station_logos.img"
+    IMG_TOUCHED=1
+fi
 
 # --- databases -----------------------------------------------------------------
-progress 70
+progress 80
 output "Copying new FM/DAB .db files..." 1
 for f in fm_station_logo.db dab_station_logo.db; do
-    put_file "${OTHER_DIR}/${f}" "$(carfile "$f")" "$f" || install_failed "copying ${f}"
+    put_file "${OTHER_DIR}/${f}" "$(carfile "$f")" "$(want "$f")" || install_failed "copying ${f}"
     REPLACED="${REPLACED} ${f}"
 done
 
@@ -284,8 +442,7 @@ remount_ro.sh
 sync; sync; sync
 
 progress 100
-output "Installation completed. Please remove the USB stick to reboot." 1
-waitForUsbRemoval
+waitForUsbRemoval "Installation completed. Please remove the USB stick to reboot."
 '''
 
 README = '''LogosUpdater - USB package for Ford Sync 3 (FMods Tools)
@@ -299,7 +456,20 @@ Installation
 1. FAT32 (or exFAT) USB stick with the SyncMyMod/ folder directly in its root.
 2. FMods Tools {min_tools}+ must be installed on the car.
 3. Switch the ignition on (engine running is best) and plug in the stick - the install starts by itself.
+   Nothing happens for a minute? Pull the stick and plug it in again.
 4. When "Installation completed" appears, pull the stick - the radio restarts.
+Checking and copying the image takes minutes (about 10-20 in all the first time): keep the ignition on
+and leave the stick in until "Installation completed".
+Install interrupted, or no logos afterwards? Plug the same stick in again: the install starts over.
+
+Free space
+----------
+Checked first, before anything is changed:
+  - on the stick: room for the backup of the car's files (up to about 210 MB), first install only;
+  - in the car (/fs/images): room for the new image next to the old one (about its size, 205 MB).
+    Without it, the old image is overwritten directly - only after the backup on the stick was checked.
+    Do NOT pull the stick or switch off the ignition then: until it ends, the only good copy is on the
+    stick.
 
 Safety checks
 -------------
@@ -307,7 +477,7 @@ Before touching the car the script checks the size (and, if the car has `cksum`,
 file on the stick against the values recorded when this package was made; a damaged or incomplete
 copy stops the install with nothing changed - copy the package to the stick again.
 Each car file is replaced in one step (copied next to it, verified, then renamed), so a failure never
-leaves a half-written file. If any step fails, the files already replaced are restored from
+leaves a half-written file (exception: the image in a car with little memory, see above). If any step fails, the files already replaced are restored from
 SyncMyMod/backup/ and the screen says so.
 
 Backup
@@ -343,7 +513,19 @@ Instalacja
 1. Pendrive FAT32 (lub exFAT), na nim katalog SyncMyMod/ dokładnie w głównym katalogu.
 2. Na aucie muszą być zainstalowane FMods Tools {min_tools}+.
 3. Włącz zapłon (najlepiej silnik), włóż pendrive - instalacja ruszy sama.
+   Nic się nie dzieje przez minutę? Wyjmij pendrive i włóż ponownie.
 4. Po komunikacie "Installation completed" wyjmij pendrive - radio się zrestartuje.
+Sprawdzanie i kopiowanie obrazu trwa minuty (za pierwszym razem razem ok. 10-20): nie wyłączaj zapłonu
+i nie wyjmuj pendrive'a przed "Installation completed".
+Instalacja przerwana albo po niej nie ma logo? Włóż ten sam pendrive jeszcze raz: zacznie się od nowa.
+
+Wolne miejsce
+-------------
+Sprawdzane na początku, zanim cokolwiek się zmieni:
+  - na pendrivie: miejsce na kopię plików z auta (do ok. 210 MB), tylko przy pierwszej instalacji;
+  - w aucie (/fs/images): miejsce na nowy obraz obok starego (tyle, ile ma obraz: ok. 205 MB).
+    Gdy go nie ma, stary obraz jest nadpisywany od razu - dopiero po sprawdzeniu kopii na pendrivie.
+    NIE wyjmuj wtedy pendrive'a i nie wyłączaj zapłonu: do końca jedyna dobra kopia jest na pendrivie.
 
 Kontrole bezpieczeństwa
 -----------------------
@@ -351,7 +533,8 @@ Zanim skrypt cokolwiek zmieni w aucie, sprawdza rozmiar (a jeśli auto ma `cksum
 kontrolną) każdego pliku na pendrivie względem wartości zapisanych przy tworzeniu paczki; uszkodzona
 lub niepełna kopia zatrzymuje instalację bez żadnych zmian - skopiuj paczkę na pendrive jeszcze raz.
 Każdy plik w aucie jest podmieniany jednym krokiem (kopia obok, sprawdzenie, zmiana nazwy), więc błąd
-nigdy nie zostawia pliku zapisanego w połowie. Jeśli któryś krok się nie uda, pliki już podmienione
+nigdy nie zostawia pliku zapisanego w połowie (wyjątek: obraz w aucie z małą ilością miejsca, patrz
+wyżej). Jeśli któryś krok się nie uda, pliki już podmienione
 są przywracane z SyncMyMod/backup/, a ekran o tym informuje.
 
 Kopia zapasowa

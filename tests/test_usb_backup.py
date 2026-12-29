@@ -56,6 +56,7 @@ class FakeCar:
             self.stub(name, body)
         for d in ('fs/tmpfs', 'tmp'):
             os.makedirs(self.p(d))
+        os.symlink('/dev/stdout', self.p('fs/tmpfs/status'))     # res.stdout = all the status lines
         write(self.p('fs/mp/resources/station_logo/Logo/Version.inf'), b'Version Number = CAR-1\n')
         self.old = {f: f'OLD {f} '.encode() * 50 for f in FILES}
         self.new = {f: f'NEW {f} '.encode() * 70 for f in FILES}
@@ -83,8 +84,7 @@ class FakeCar:
         env = dict(os.environ, LU_ROOT=self.r, LU_NO_WAIT='1')
         res = subprocess.run(['sh', self.p('fs/usb0/SyncMyMod/autoinstall.sh')], env=env,
                              capture_output=True, text=True, timeout=60)
-        with open(self.p('fs/tmpfs/status'), encoding='utf-8') as f:
-            status = f.read().strip()
+        status = res.stdout
         log = read(self.p('log')).decode() if os.path.exists(self.p('log')) else ''
         return res, status, log
 

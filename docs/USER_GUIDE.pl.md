@@ -468,7 +468,8 @@ przywracał; do tego potrzebne są inne narzędzia FMods.
    [Kopiowanie .zip na pendrive](#kopiowanie-zip-na-pendrive)).
 2. W aucie: włącz zapłon — najlepiej z pracującym silnikiem.
 3. Włóż pendrive. Instalacja rusza sama i pokazuje postęp na ekranie.
-4. Skrypt sprawdza pliki na pendrivie, **zanim** cokolwiek zmieni. Porównuje każdy plik z rozmiarem
+4. Skrypt najpierw sprawdza, czy jest dość wolnego miejsca (na pendrivie na kopię, w aucie na nowy
+   obraz), potem pliki na pendrivie — **zanim** cokolwiek zmieni. Porównuje każdy plik z rozmiarem
    (a jeśli auto to obsługuje — z sumą kontrolną) zapisanym przy tworzeniu paczki. Brakujący,
    uszkodzony albo niedokopiowany plik zatrzymuje instalację, a auto zostaje bez zmian.
 5. Potem robi kopię zapasową na pendrivie (zob. [Jak cofnąć zmiany](#jak-cofnąć-zmiany)). Dopiero
@@ -480,6 +481,12 @@ przywracał; do tego potrzebne są inne narzędzia FMods.
    pendrive. Radio się zrestartuje.
 8. Sprawdź logo. Potem skopiuj `SyncMyMod/backup/` na komputer (zob. [Jak cofnąć zmiany](#jak-cofnąć-zmiany)).
 
+Pierwsza instalacja trwa ok. 10–20 minut, głównie przez czytanie obrazu; ekran może stać na jednym
+komunikacie kilka minut. Nie wyłączaj zapłonu i nie wyjmuj pendrive'a przed „Installation completed”.
+Jeśli instalacja została przerwana albo po niej nie ma logo, włóż ten sam pendrive jeszcze raz:
+instalacja zacznie się od nowa. Jeśli przez minutę po włożeniu pendrive'a nic się nie
+dzieje, wyjmij go i włóż ponownie. Dłuższe komunikaty pokazują się w częściach, jedna po drugiej.
+
 Komunikaty, które możesz zobaczyć (auto pokazuje je po angielsku):
 
 | Na ekranie | Znaczenie |
@@ -487,14 +494,18 @@ Komunikaty, które możesz zobaczyć (auto pokazuje je po angielsku):
 | *FMods Tools not found. Installation aborted.* | W aucie nie ma FMods Tools. Nic nie zostało zmienione. |
 | *FMods Tools 2.9 or higher is required…* | Zaktualizuj FMods Tools. Nic nie zostało zmienione. |
 | *Missing … on USB. Nothing was changed.* | Na pendrivie brakuje pliku paczki. Skopiuj paczkę na pendrive jeszcze raz. |
-| *File … on USB is damaged or incomplete (copy it again). Nothing was changed.* | Plik na pendrivie różni się od tego w paczce (niedokończona kopia albo wadliwy pendrive). Skopiuj paczkę na pendrive jeszcze raz; jeśli to się powtórzy, użyj innego pendrive'a. |
+| *… on USB is damaged or incomplete. Nothing was changed.* | Plik na pendrivie różni się od tego w paczce (niedokończona kopia albo wadliwy pendrive). Skopiuj paczkę na pendrive jeszcze raz; jeśli to się powtórzy, użyj innego pendrive'a. |
+| *Not enough space on the stick for the backup. Nothing was changed.* | Drugi komunikat mówi, ilu MB brakuje. Zwolnij je (albo użyj większego pendrive'a) i włóż go jeszcze raz. |
+| *Not enough memory in the car for the new image. Nothing was changed.* | Nowy obraz nie zmieści się na partycji z obrazami (`/fs/images`) nawet bez starego. Drugi komunikat mówi, ilu MB brakuje: usuń najpierw część modów albo danych map. |
+| *Little memory in the car: replacing the old image. Do NOT pull the stick.* | Nie ma miejsca na drugi obraz, więc stary jest nadpisywany od razu (jego kopia została wcześniej sprawdzona). **Nie wyjmuj pendrive'a i nie wyłączaj zapłonu.** Jeśli coś to przerwie, włóż ten sam pendrive jeszcze raz: instalacja zacznie się od nowa. |
+| *Little memory in the car and the backup on USB cannot be verified.* | Stary obraz trzeba by nadpisać, ale kopia na pendrivie jest uszkodzona albo zrobiła ją starsza wersja, a obraz w aucie od tego czasu się zmienił. Przenieś `SyncMyMod/backup/` na komputer i włóż pendrive jeszcze raz: powstanie nowa kopia. Nic nie zostało zmienione. |
+| *No … in the car and no SyncMyMod/backup on the stick.* | Wcześniejsza instalacja została przerwana. Użyj pendrive'a z kopią z tego auta albo skopiuj swój katalog `backup/` z komputera do `SyncMyMod/` na pendrivie. |
 | *Backup already on USB (SyncMyMod/backup) - kept.* | Wszystko w porządku. Kopia z wcześniejszej instalacji zostaje bez zmian. |
-| *Backup to USB failed (stick full?). Nothing was changed. Free space on the stick and try again.* | Nie udało się zapisać kopii. Auto zachowuje swoje pliki. Zwolnij miejsce na pendrivie (albo użyj większego) i włóż go jeszcze raz. |
-| *SyncMyMod/backup is incomplete (…). Copy the folder to a computer, delete it from the stick and try again. Nothing was changed.* | W kopii na pendrivie brakuje pliku albo plik jest pusty. Skopiuj katalog na komputer, żeby zachować to, co w nim jest. Potem usuń go z pendrive'a i włóż pendrive jeszcze raz. |
-| *Install failed (…). The car files were not changed.* | Coś poszło nie tak, zanim podmieniono jakikolwiek plik w aucie. Auto jest jak wcześniej. Włóż pendrive jeszcze raz; jeśli to się powtórzy, zrób paczkę od nowa. |
-| *Install failed (copying station_logos.img). The car files were not changed.* | Często: w radiu brakuje miejsca na nowy obraz. Radio kopiuje nowy obraz obok starego, zanim je zamieni, więc jego partycja z obrazami (`/fs/images`) potrzebuje wolnego miejsca mniej więcej na jeden obraz (~200 MB). Duże aktualizacje map nawigacji potrafią ją zapełnić. Nic nie zostało zmienione. Zob. [Pytania i odpowiedzi](#pytania-i-odpowiedzi): *Instalacja przerwana przy kopiowaniu station_logos.img*. |
-| *Install failed (…). The original files were restored from SyncMyMod/backup.* | Nie udało się podmienić pliku. Pliki już podmienione wróciły z kopii, więc auto jest jak wcześniej. Spróbuj jeszcze raz; jeśli to się powtórzy, zrób paczkę od nowa albo użyj innego pendrive'a. |
-| *Install failed (…) and restoring the original files also failed. Restore them from SyncMyMod/backup on the stick as described in SyncMyMod/README_USB.txt.* | W aucie mogą zostać częściowo nowe, częściowo stare pliki. Zostaw pendrive bez zmian (nie usuwaj `SyncMyMod/backup/`) i postępuj wg [Jak cofnąć zmiany](#jak-cofnąć-zmiany), żeby wgrać pliki z kopii. |
+| *Backup to USB failed (stick full?). Nothing was changed.* | Nie udało się zapisać kopii. Auto zachowuje swoje pliki. Zwolnij miejsce na pendrivie (albo użyj innego) i włóż go jeszcze raz. |
+| *SyncMyMod/backup is incomplete (…). Nothing was changed.* | W kopii na pendrivie brakuje pliku albo plik jest pusty. Skopiuj katalog na komputer, żeby zachować to, co w nim jest. Potem usuń go z pendrive'a i włóż pendrive jeszcze raz. |
+| *Install failed (…).*, potem *The car files were not changed.* | Coś poszło nie tak, zanim podmieniono jakikolwiek plik w aucie. Auto jest jak wcześniej. Włóż pendrive jeszcze raz; jeśli to się powtórzy, zrób paczkę od nowa. |
+| *Install failed (…).*, potem *The original files were restored from SyncMyMod/backup.* | Nie udało się podmienić pliku. Pliki już podmienione wróciły z kopii, więc auto jest jak wcześniej. Spróbuj jeszcze raz; jeśli to się powtórzy, zrób paczkę od nowa albo użyj innego pendrive'a. |
+| *Install failed (…).*, potem *Restoring the original files also failed. Keep SyncMyMod/backup!* | W aucie mogą zostać częściowo nowe, częściowo stare pliki albo może nie być logo. Zostaw pendrive bez zmian i włóż go jeszcze raz, żeby ponowić, albo postępuj wg [Jak cofnąć zmiany](#jak-cofnąć-zmiany). |
 
 ## Tryb zaawansowany
 
@@ -583,16 +594,14 @@ Opcja cofnięcia w ④ je pomija (zob. [Jak cofnąć zmiany](#jak-cofnąć-zmian
 
 **Instalacja przerwana przy kopiowaniu station_logos.img**
 
-Ekran pokazuje *„Install failed (copying station_logos.img). The car files were not changed.”*
-Auto jest jak wcześniej: stary obraz jest na miejscu. Najczęstsza przyczyna to brak miejsca na
-partycji z obrazami w radiu (`/fs/images`) na nowy obraz obok starego: skrypt najpierw kopiuje tam
-nowy obraz i podmienia go dopiero po sprawdzeniu kopii, więc przez chwilę są tam oba. Potrzeba
-wolnego miejsca mniej więcej na jeden obraz (~200 MB). W jednostkach z dużymi mapami nawigacji (np. po
-aktualizacji map) może go brakować.
-- Włóż pendrive jeszcze raz: jednorazowy błąd kopiowania zniknie.
-- Jeśli znów się nie uda, partycja jest prawdopodobnie pełna. LogosUpdater nie zwolni miejsca w
-  radiu. Zapytaj w społeczności FMods / modderów Ford SYNC, jak zwolnić miejsce na `/fs/images` w
-  Twojej jednostce (np. usuwając pozostałości wcześniejszych aktualizacji), i spróbuj ponownie.
+Ekran pokazuje *„Install failed (copying station_logos.img).”* i co się stało z plikami w aucie (bez
+zmian albo przywrócone z kopii). Włóż pendrive jeszcze raz: jednorazowy błąd kopiowania zniknie.
+
+Partycja z obrazami w radiu (`/fs/images`) bywa prawie pełna. Skrypt sprawdza to na początku. Gdy nie ma
+miejsca na nowy obraz obok starego (~200 MB), nadpisuje stary od razu, po sprawdzeniu jego kopii na
+pendrivie. *„Not enough memory in the car…”* znaczy, że nowy obraz nie zmieści się nawet wtedy: zapytaj
+w społeczności FMods / modderów Ford SYNC, jak zwolnić miejsce na `/fs/images` w Twojej jednostce
+(np. usuwając pozostałości wcześniejszych aktualizacji).
 
 **Aplikacja nie widzi mojego pendrive'a.**
 - Pendrive musi być podłączony do komputera, na którym działa LogosUpdater. Kliknij **Odśwież**.

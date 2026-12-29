@@ -163,21 +163,113 @@ def _flood(rgb, alpha, seeds, col, tol):
     return cut(conn), cut(near)
 
 
-def _remove_bg(rgb, alpha, tol, color=None, scope='edge'):
+STRICT_TOL = 4       # flat background only: used when the normal tolerance eats into a gradient
+
+
+def _bevel_frame(rgb, alpha, depth=6):
+    """Widths (left, top, right, bottom) of a 3D frame drawn along the canvas edge, or None.
+
+    Such a frame has 1-`depth` px lines on all four sides, each of one colour, and lit and
+    shaded sides (their outer colours differ). A plain one-colour border is not reported:
+    the background and card removal handle it.
+    """
+    w, h = rgb.size
+    if min(w, h) < 8 * depth:
+        return None
+    m = depth + 1
+    ring = [(x, y) for x in range(m, w - m) for y in (m, h - 1 - m)] + \
+           [(x, y) for y in range(m, h - m) for x in (m, w - 1 - m)]
+    bg, n = _dominant(rgb, alpha, ring)
+    if bg is None or n < 0.6 * len(ring):
+        return None
+
+    def far(a, b):
+        return max(abs(i - j) for i, j in zip(a, b))
+    lines = (lambda d: [(d, y) for y in range(m, h - m)], lambda d: [(x, d) for x in range(m, w - m)],
+             lambda d: [(w - 1 - d, y) for y in range(m, h - m)], lambda d: [(x, h - 1 - d) for x in range(m, w - m)])
+    px, widths, outer = rgb.load(), [], []
+    for line in lines:
+        width = 0
+        for d in range(depth):
+            pts = line(d)
+            col, _ = _dominant(rgb, alpha, pts)
+            if col is None or sum(1 for q in pts if far(px[q], col) <= 12) < 0.85 * len(pts):
+                break
+            if d == 0:
+                outer.append(col)
+            if far(col, bg) > 2:           # also the faint inner lines, or they stay as a rim
+                width = d + 1
+        if not width:
+            return None
+        widths.append(width)
+    if max(far(a, b) for a in outer for b in outer) < 40:
+        return None
+    return tuple(widths)
+
+
+def _cuts_gradient(rgb, before, after, limit=0.21):
+    """True when the removal `before` -> `after` (alpha) stops in the middle of a smooth
+    gradient: a long part of the cut runs between pixels of nearly the same colour. A real
+    background ends at a visible edge. `limit`: that part's length as a share of width + height
+    (real cases on 160x120 logos start at 64 px, text with soft shades reaches 54)."""
+    w, h = rgb.size
+    gone = ImageChops.multiply(before.point(lambda v: 255 if v > 128 else 0),
+                               after.point(lambda v: 255 if v < 20 else 0))
+    kept = after.point(lambda v: 255 if v >= 20 else 0)
+    n = 0
+    for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+        d = ImageChops.difference(rgb, ImageChops.offset(rgb, dx, dy)).split()
+        near = ImageChops.lighter(ImageChops.lighter(d[0], d[1]), d[2]).point(lambda v: 255 if v <= 12 else 0)
+        # `kept` moved onto its neighbour; the line that wrapped around the canvas does not count
+        moved = ImageChops.offset(kept, dx, dy)
+        box = {(1, 0): (0, 0, 1, h), (-1, 0): (w - 1, 0, w, h), (0, 1): (0, 0, w, 1), (0, -1): (0, h - 1, w, h)}[dx, dy]
+        moved.paste(0, box)
+        n += ImageChops.multiply(ImageChops.multiply(gone, moved), near).histogram()[255]
+    return n > limit * (w + h)
+
+
+def _flood_flat(rgb, alpha, seeds, col):
+    """`alpha` without the flat `col` area connected to `seeds`. Leaks thinner than 11 px (the
+    rows where a gradient strip passes through the background colour) are not followed."""
+    conn, _ = _flood(rgb, alpha, seeds, col, STRICT_TOL)
+    gone = ImageChops.multiply(alpha.point(lambda v: 255 if v > 128 else 0), conn.point(lambda v: 255 if v == 0 else 0))
+    # transparent surroundings count as removed, so the opening does not keep a rim along them
+    area = ImageChops.lighter(gone, alpha.point(lambda v: 255 if v <= 128 else 0))
+    area = area.filter(ImageFilter.MinFilter(11)).filter(ImageFilter.MaxFilter(11))
+    return ImageChops.multiply(alpha, ImageChops.invert(ImageChops.multiply(area, gone)))
+
+
+def _remove_bg(rgb, alpha, tol, color=None, scope='edge', keep=False):
     """(alpha, counters) without the background colour, or None.
 
     `color` None = the dominant border colour (skipped when the logo is already on a
     transparent background); `scope` 'edge' removes only the area connected to the
     canvas edge, 'all' that colour everywhere (letter holes and gaps too).
+    A 3D frame along the canvas edge goes with the background. With `keep` (original
+    colours) a gradient is never cut half way: then only the flat background goes, and
+    when that is not possible either, `alpha` comes back unchanged.
     """
     w, h = rgb.size
-    border = [(x, y) for x in range(w) for y in (0, h - 1)] + [(x, y) for y in range(h) for x in (0, w - 1)]
+    whole = alpha
+    fl, ft, fr, fb = _bevel_frame(rgb, alpha) or (0, 0, 0, 0)
+    if fl:
+        inner = Image.new('L', rgb.size, 0)
+        inner.paste(255, (fl, ft, w - fr, h - fb))
+        alpha = ImageChops.multiply(alpha, inner)
+    border = [(x, y) for x in range(fl, w - fr) for y in (ft, h - 1 - fb)] + \
+             [(x, y) for y in range(ft, h - fb) for x in (fl, w - 1 - fr)]
     if color is None:
         al = alpha.load()
         if sum(1 for x, y in border if al[x, y] < 128) > len(border) / 2:
             return None                       # already on a transparent background
         color, _ = _dominant(rgb, alpha, border)
     conn, counters = _flood(rgb, alpha, border, color, tol)
+    if keep and _cuts_gradient(rgb, alpha, conn):
+        flat = _flood_flat(rgb, alpha, border, color)
+        # the short sides of a gradient strip match the background for some rows: a higher limit
+        if flat.getbbox() and not _cuts_gradient(rgb, alpha, flat, 0.35):
+            return flat, flat
+        return whole, whole
     return (counters, counters) if scope == 'all' else (conn, counters)
 
 
@@ -215,12 +307,13 @@ def _drop_holes(alpha, counters, frac=0.025):
     return Image.composite(ImageChops.darker(alpha, counters), alpha, holes.filter(ImageFilter.MaxFilter(3)))
 
 
-def _remove_plate(rgb, alpha, tol):
+def _remove_plate(rgb, alpha, tol, keep=False):
     """(alpha, counters) without a solid plate behind the text, or None when there is none.
 
     A plate = the opaque area is a solid shape (>= 75% of its bounding box: a box,
     rounded box or circle; text alone is far sparser), its outline is mostly one
     colour, and something else (>= 2%) is left on it once that colour is removed.
+    With `keep` (original colours) a plate whose removal would cut a gradient half way stays.
     """
     opaque = alpha.point(lambda v: 255 if v > 200 else 0)
     box, n = _bbox_count(opaque)
@@ -238,6 +331,8 @@ def _remove_plate(rgb, alpha, tol):
     res = _flood(rgb, alpha, pts, col, tol)
     if res[0].point(lambda v: 255 if v > 200 else 0).histogram()[255] < 0.02 * area:
         return None                           # a solid shape with nothing on it: keep it
+    if keep and _cuts_gradient(rgb, alpha, res[0]):
+        return None
     return res + (col,)
 
 
@@ -266,6 +361,13 @@ def _fit(im, margin, upscale):
     out = Image.new('RGBA', (W, H), (0, 0, 0, 0))
     out.paste(c, ((W - c.size[0]) // 2, (H - c.size[1]) // 2))
     return out
+
+
+def _is_tile(im):
+    """True when the logo is a full (also slightly rounded) opaque rectangle: an emboss would only
+    draw a white line along its straight sides."""
+    box, n = _bbox_count(im.getchannel('A').point(lambda v: 255 if v > 128 else 0))
+    return bool(box) and n >= 0.97 * (box[2] - box[0]) * (box[3] - box[1])
 
 
 def _bevel(im, depth):
@@ -326,13 +428,13 @@ def apply(im, params, warn=None):
         # letter counters and go too (unless keeping colours, where they are harmless).
         pick = {'white': (255, 255, 255), 'black': (0, 0, 0),
                 'custom': tuple(int(p['bg_custom'][i:i + 2], 16) for i in (1, 3, 5))}.get(p['bg_pick'])
-        last = _remove_bg(rgb, alpha, p['tolerance'], pick, p['bg_scope'])
+        last = _remove_bg(rgb, alpha, p['tolerance'], pick, p['bg_scope'], p['mode'] == 'keep')
         bg_none = last is None                # was already on a transparent background
         if last:
             alpha = last[0]
         contour = None
         for _ in range(3):
-            r = _remove_plate(rgb, alpha, p['tolerance'])
+            r = _remove_plate(rgb, alpha, p['tolerance'], p['mode'] == 'keep')
             if not r:
                 break
             box = alpha.point(lambda v: 255 if v > 128 else 0).getbbox()
@@ -370,7 +472,7 @@ def apply(im, params, warn=None):
         logo = _fit(out, p['margin'], p['upscale']) if p['margin'] else out
     if warn is not None and p['mode'] != 'keep':
         warn.extend(warnings(logo))
-    if p['bevel']:
+    if p['bevel'] and not _is_tile(logo):
         logo = _bevel(logo, p['bevel'])
     if p['shadow']:
         logo = _shadow(logo, p['shadow'])
